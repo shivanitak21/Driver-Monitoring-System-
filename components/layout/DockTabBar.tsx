@@ -1,11 +1,10 @@
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
-import { Bell, Navigation, Route, Users, Video } from "@/components/ui/icons";
+import { Bell, Camera, Home, Route, User, Users, Video } from "@/components/ui/icons";
 import { router } from "expo-router";
 import type { BottomTabBarProps } from "expo-router/js-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { hasAlertClip } from "@/utils/alerts";
 import { selectionFeedback } from "@/utils/haptics";
 
 import { AppText } from "@/components/ui/AppText";
@@ -13,12 +12,14 @@ import { Glass } from "@/components/ui/Glass";
 import { useTheme } from "@/providers/ThemeProvider";
 import { useRideStore } from "@/stores/useRideStore";
 
-const tabs: Record<string, { label: string; Icon: typeof Navigation }> = {
-  index: { label: "Live", Icon: Navigation },
-  trips: { label: "Trips", Icon: Route },
-  cabin: { label: "Cabin", Icon: Video },
+const tabs: Record<string, { label: string; Icon: typeof Home }> = {
+  index: { label: "Home", Icon: Home },
+  code: { label: "Code", Icon: Camera },
+  cabin: { label: "Monitor", Icon: Video },
   alerts: { label: "Alerts", Icon: Bell },
+  trips: { label: "History", Icon: Route },
   guardians: { label: "Family", Icon: Users },
+  profile: { label: "Profile", Icon: User },
 };
 
 function TabItem({
@@ -31,7 +32,7 @@ function TabItem({
 }: {
   focused: boolean;
   label: string;
-  Icon: typeof Navigation;
+  Icon: typeof Home;
   badge: number;
   onPress: () => void;
   testID: string;
@@ -83,19 +84,23 @@ function TabItem({
   );
 }
 
-export function DockTabBar({ state, emitter, navigateToTab, insets }: BottomTabBarProps) {
-  const liveMode = useRideStore((store) => store.liveMode);
+export function DockTabBar({ state, descriptors, emitter, navigateToTab, insets }: BottomTabBarProps) {
   const openAlerts = useRideStore((store) =>
-    store.alerts.filter((alert) => !alert.acknowledged && (!liveMode || hasAlertClip(alert))).length,
+    store.alerts.filter((alert) => !alert.acknowledged).length,
   );
+  const currentKey = state.routes[state.index]?.key;
+  const visible = state.routes.filter((route) => {
+    const href = (descriptors[route.key]?.options as { href?: string | null } | undefined)?.href;
+    return href !== null;
+  });
 
   return (
     <View style={[styles.host, { paddingBottom: Math.max(insets.bottom, 10) }]} pointerEvents="box-none">
       <Glass variant="float" radius={30} intensity={56}>
         <View style={styles.pill}>
-          {state.routes.map((route, index) => {
-            const focused = state.index === index;
-            const item = tabs[route.name] ?? { label: route.name, Icon: Navigation };
+          {visible.map((route) => {
+            const focused = route.key === currentKey;
+            const item = tabs[route.name] ?? { label: route.name, Icon: Home };
             const badge = route.name === "alerts" ? openAlerts : 0;
             return (
               <TabItem

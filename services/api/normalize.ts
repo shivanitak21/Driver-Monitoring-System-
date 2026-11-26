@@ -10,8 +10,11 @@ import type {
   HistoryRideDto,
   LiveFrameDto,
   LocalVideoSampleDto,
+  MeDto,
   NoticeDto,
+  PassengerLinkDto,
   RideDto,
+  SessionDto,
   TalkCancelDto,
   TalkSessionDto,
   VideoSessionDto,
@@ -31,12 +34,14 @@ import type {
   LiveFrame,
   LocalVideoSample,
   MediaChannel,
+  PassengerLink,
   RideAnalysis,
   SafetyAlert,
   SafetyStatus,
   Seat,
   TalkCancelResult,
   TalkSession,
+  TripOccupant,
   VideoSession,
 } from "@/types/domain";
 
@@ -55,6 +60,15 @@ function asString(value: unknown, fallback = ""): string {
 
 function asBoolean(value: unknown, fallback = false): boolean {
   return typeof value === "boolean" ? value : fallback;
+}
+
+function normalizeSeverity(value: unknown): SafetyAlert["severity"] {
+  const text = asString(value).toLowerCase();
+  if (text === "critical") return "critical";
+  if (text === "high" || text === "emergency") return "high";
+  if (text === "medium" || text === "caution" || text === "warning") return "medium";
+  if (text === "low") return "low";
+  return "info";
 }
 
 export function normalizeCoordinate(
@@ -146,35 +160,86 @@ export function normalizeRide(raw: Partial<RideDto> | null | undefined): RideDto
     startedAt: asNumber(raw.startedAt),
     endedAt: asNumber(raw.endedAt),
     route: normalizeRoute(raw.route),
+    tripId: asString(raw.tripId),
+    driver: normalizeDriver(raw.driver),
   };
 }
 
-export function normalizeAlert(raw: Partial<AlertDto> | null | undefined): SafetyAlert | null {
+function normalizeDriver(raw: RideDto["driver"] | null | undefined): RideDto["driver"] {
   if (!raw || typeof raw !== "object") return null;
-  const id = asString(raw.id);
-  if (!id) return null;
-  const coordinate = normalizeCoordinate(raw.coordinate);
-  const channel = raw.channel === "cms" || raw.channel === "dms" ? raw.channel : undefined;
+  const name = asString(raw.name);
+  return {
+    known: raw.known === true && Boolean(name),
+    rosterKey: asString(raw.rosterKey),
+    personId: asString(raw.personId),
+    name,
+  };
+}
+
+export function normalizeAlert(raw: unknown): SafetyAlert | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Partial<AlertDto> & Record<string, unknown>;
+  const nested = row.alert;
+  if (nested && typeof nested === "object" && nested !== row) {
+    const inner = normalizeAlert(nested);
+    if (inner) return inner;
+  }
+  const at =
+    asNumber(row.at) ??
+    asNumber(row.createdAt) ??
+    asNumber(row.created_at) ??
+    asNumber(row.timestamp) ??
+    Date.now();
+  const id =
+    asString(row.id) ||
+    asString(row.alertId) ||
+    asString(row.alert_id) ||
+    `alert-${at}-${asString(row.kind) || asString(row.title) || "event"}`;
+  const coordinate = normalizeCoordinate(
+    (row.coordinate as { latitude?: number | null; longitude?: number | null } | null) ?? null,
+  );
+  const channel = asChannel(row.channel) ?? undefined;
+  const clip = asString(row.clipId) || asString(row.clip_id);
+  const detail =
+    asString(row.detail) ||
+    asString(row.message) ||
+    asString(row.description) ||
+    asString(row.text) ||
+    asString(row.body) ||
+    asString(row.note) ||
+    asString(row.summary) ||
+    sentenceFrom(row.vlm);
+  const named =
+    asString(row.id) ||
+    asString(row.alertId) ||
+    asString(row.alert_id) ||
+    asString(row.kind) ||
+    asString(row.title) ||
+    detail;
+  if (!named) return null;
   return {
     id,
-    tripId: asString(raw.tripId),
-    kind: (raw.kind as SafetyAlert["kind"]) || "suspicious_activity",
-    severity: (raw.severity as SafetyAlert["severity"]) || "info",
-    title: asString(raw.title, "Alert"),
-    detail: asString(raw.detail),
-    at: asNumber(raw.at, Date.now()) ?? Date.now(),
-    locationLabel: asString(raw.locationLabel),
+    tripId: asString(row.tripId) || asString(row.trip_id),
+    kind:
+      ((asString(row.kind) ||
+        asString(row.event) ||
+        asString(row.alert_type) ||
+        asString(row.alertType) ||
+        (asString(row.type) !== "alert" && asString(row.type) !== "sos" ? asString(row.type) : "")) as SafetyAlert["kind"]) ||
+      "suspicious_activity",
+    severity: normalizeSeverity(row.severity),
+    title: asString(row.title) || asString(row.kind).replace(/_/g, " ") || "Alert",
+    detail,
+    at,
+    locationLabel: asString(row.locationLabel) || asString(row.location_label),
     coordinate: coordinate ?? { latitude: 0, longitude: 0 },
-    acknowledged: asBoolean(raw.acknowledged, false),
-    evidenceId: raw.evidenceId ? asString(raw.evidenceId) : undefined,
-    origin: (raw.origin as SafetyAlert["origin"]) || "vehicle",
+    acknowledged: asBoolean(row.acknowledged, false),
+    evidenceId: row.evidenceId ? asString(row.evidenceId) : undefined,
+    origin: (asString(row.origin) as SafetyAlert["origin"]) || "vehicle",
     channel,
-    orinType: raw.orinType ? asString(raw.orinType) : undefined,
-    confidence: asNumber(raw.confidence),
-    clipId: (() => {
-      const id = raw.clipId ? asString(raw.clipId).trim() : "";
-      return id && id.toLowerCase() !== "null" ? id : null;
-    })(),
+    orinType: row.orinType ? asString(row.orinType) : undefined,
+    confidence: asNumber(row.confidence),
+    clipId: clip && clip.toLowerCase() !== "null" ? clip : null,
   };
 }
 
@@ -188,15 +253,24 @@ export function normalizeAlerts(raw: unknown): SafetyAlert[] {
 export function normalizeGuardian(raw: Partial<GuardianDto> | null | undefined): Guardian | null {
   if (!raw || typeof raw !== "object") return null;
   const id = asString(raw.id);
-  const name = asString(raw.name);
+  const phone = asString(raw.phone);
+  const name = asString(raw.name) || phone;
   if (!id || !name) return null;
+  const notify = typeof raw.notify === "boolean" ? raw.notify : asBoolean(raw.sharing, true);
+  const status = raw.status === "pending" || raw.status === "linked" ? raw.status : undefined;
   return {
     id,
     name,
     relationship: asString(raw.relationship),
-    phone: asString(raw.phone),
-    sharing: asBoolean(raw.sharing, true),
+    phone,
+    sharing: notify,
     lastNotifiedAt: asNumber(raw.lastNotifiedAt),
+    status,
+    notify,
+    watch: typeof raw.watch === "boolean" ? raw.watch : true,
+    talk: typeof raw.talk === "boolean" ? raw.talk : true,
+    guardianId: raw.guardianId == null || raw.guardianId === "" ? null : asString(raw.guardianId),
+    linkedAt: asNumber(raw.linkedAt),
   };
 }
 
@@ -243,10 +317,14 @@ export function normalizeHistoryRide(raw: Partial<HistoryRideDto> | null | undef
   if (!raw || typeof raw !== "object") return null;
   const id = asString(raw.id);
   if (!id) return null;
+  const driverName =
+    raw.driver && raw.driver.known !== false ? asString(raw.driver.name) : "";
   return {
     id,
+    rideId: asString(raw.rideId) || id,
     deviceId: asString(raw.deviceId),
     passenger: asString(raw.passenger),
+    passengerId: asString(raw.passengerId),
     status: raw.status === "ended" ? "ended" : "active",
     startedAt: asNumber(raw.startedAt),
     endedAt: asNumber(raw.endedAt),
@@ -255,6 +333,7 @@ export function normalizeHistoryRide(raw: Partial<HistoryRideDto> | null | undef
     alertCount: asNumber(raw.alertCount, 0) ?? 0,
     start: normalizeLatLng(raw.start),
     end: normalizeLatLng(raw.end),
+    driverName,
   };
 }
 
@@ -265,36 +344,200 @@ export function normalizeHistoryRides(raw: unknown): HistoryRide[] {
     .filter((ride): ride is HistoryRide => Boolean(ride));
 }
 
+const SENTENCE_KEYS = [
+  "response",
+  "text",
+  "caption",
+  "summary",
+  "answer",
+  "description",
+  "message",
+  "scene",
+  "detail",
+  "body",
+  "note",
+  "narrative",
+  "output",
+  "result",
+  "content",
+  "reasoning",
+  "vlm",
+  "vlm_response",
+  "vlmResponse",
+];
+
+function collectSentences(value: unknown, depth: number, out: string[]) {
+  if (depth > 5 || out.length > 40) return;
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (
+      text.length >= 3 &&
+      text.toLowerCase() !== "short" &&
+      !text.startsWith("data:") &&
+      !/^https?:/i.test(text) &&
+      text.length < 2000
+    ) {
+      out.push(text);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectSentences(item, depth + 1, out);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  const record = value as Record<string, unknown>;
+  const skip = new Set(["image_b64", "imageUrl", "url", "token", "confidence", "video_b64"]);
+  const keys = [
+    ...SENTENCE_KEYS.filter((key) => key in record),
+    ...Object.keys(record).filter((key) => !SENTENCE_KEYS.includes(key) && !skip.has(key)),
+  ];
+  for (const key of keys) collectSentences(record[key], depth + 1, out);
+}
+
+/** Device ids and enums are not a vision-model sentence. */
+function isSlug(text: string): boolean {
+  const value = text.trim();
+  if (!value || value.toLowerCase() === "short") return true;
+  if (!value.includes(" ")) return true;
+  if (/^[a-z0-9]+([._-][a-z0-9]+)+$/i.test(value)) return true;
+  return false;
+}
+
+function sentenceFrom(value: unknown): string {
+  const found: string[] = [];
+  collectSentences(value, 0, found);
+  return found.find((text) => !isSlug(text) && text.includes(" ") && text.length > 12) ?? "";
+}
+
+function asChannel(value: unknown, fallback?: "dms" | "cms"): "dms" | "cms" | null {
+  const text = asString(value).toLowerCase();
+  if (text === "cms" || text === "cabin" || text === "camera") return "cms";
+  if (text === "dms" || text === "driver") return "dms";
+  return fallback ?? null;
+}
+
 export function normalizeAnalysisSide(raw: unknown): AnalysisSide | null {
   if (!raw || typeof raw !== "object") return null;
-  const side = raw as Partial<AnalysisSide>;
+  const side = raw as Partial<AnalysisSide> & Record<string, unknown>;
+  const vlm = side.vlm ?? side.vlmResponse ?? side.vlm_response;
+  const event =
+    vlm && typeof vlm === "object" ? asString((vlm as Record<string, unknown>).event).replace(/_/g, " ") : "";
+  const scene =
+    asString(side.scene).trim() ||
+    (side.scene && typeof side.scene === "object" ? sentenceFrom(side.scene) : "");
+  const description = sentenceFrom(side) || (isSlug(scene) ? "" : scene) || event;
+  const hazards = Array.isArray(side.hazards) ? side.hazards.map((item) => String(item)) : [];
+  const observations =
+    side.observations && typeof side.observations === "object"
+      ? (side.observations as Record<string, unknown>)
+      : {};
+  if (!description && !scene && hazards.length === 0 && !vlm && Object.keys(observations).length === 0) return null;
   return {
-    scene: asString(side.scene),
-    description: asString(side.description),
-    hazards: Array.isArray(side.hazards) ? side.hazards.map((item) => String(item)) : [],
+    scene,
+    description,
+    hazards,
     confidence: asNumber(side.confidence, 0) ?? 0,
     suppressed: Array.isArray(side.suppressed) ? side.suppressed.map((item) => String(item)) : [],
-    observations:
-      side.observations && typeof side.observations === "object"
-        ? (side.observations as Record<string, unknown>)
-        : {},
-    at: asNumber(side.at, Date.now()) ?? Date.now(),
+    observations,
+    at: asNumber(side.at, Date.now()) ?? asNumber(side.updatedAt, Date.now()) ?? Date.now(),
   };
 }
 
-export function normalizeAnalysis(raw: Partial<AnalysisDto> | null | undefined): RideAnalysis | null {
+export function normalizeAnalysis(
+  raw: Partial<AnalysisDto> | null | undefined,
+  fallbackChannel?: "dms" | "cms",
+): RideAnalysis | null {
   if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const nested = record.analysis;
+  const nestedRecord =
+    nested && typeof nested === "object" && !Array.isArray(nested)
+      ? (nested as Record<string, unknown>)
+      : null;
+  const nestedHasSides = Boolean(
+    nestedRecord && (nestedRecord.dms || nestedRecord.cms || nestedRecord.driver || nestedRecord.cabin),
+  );
+  const body = nestedHasSides && nestedRecord ? nestedRecord : record;
+  let dms =
+    normalizeAnalysisSide(body.dms ?? body.driver) ??
+    normalizeAnalysisSide(record.dms ?? record.driver);
+  let cms =
+    normalizeAnalysisSide(body.cms ?? body.cabin) ??
+    normalizeAnalysisSide(record.cms ?? record.cabin);
+  if (!dms && !cms) {
+    const loose =
+      (typeof nested === "string" ? nested : null) ??
+      nestedRecord?.vlm ??
+      record.vlm ??
+      record.vlm_response ??
+      (nestedRecord && !nestedHasSides ? nestedRecord : null);
+    const side =
+      typeof loose === "string"
+        ? normalizeAnalysisSide({ description: loose, scene: loose })
+        : normalizeAnalysisSide(loose);
+    const channel = asChannel(body.channel ?? record.channel ?? nestedRecord?.channel, fallbackChannel);
+    if (side && channel === "cms") cms = side;
+    else if (side && (side.description || !isSlug(side.scene))) dms = side;
+  }
+  const parentSentence = sentenceFrom({
+    response: record.response ?? body.response,
+    text: record.text ?? body.text,
+    description: typeof record.description === "string" ? record.description : body.description,
+    summary: record.summary ?? body.summary,
+    vlm: record.vlm ?? body.vlm,
+  });
+  if (parentSentence) {
+    const fill = (side: AnalysisSide | null) =>
+      side?.description?.trim() ? side : side ? { ...side, description: parentSentence } : null;
+    dms = fill(dms);
+    cms = fill(cms);
+    if (!dms && !cms) {
+      const side = normalizeAnalysisSide({ description: parentSentence });
+      const channel = asChannel(body.channel ?? record.channel, fallbackChannel);
+      if (channel === "cms") cms = side;
+      else dms = side;
+    }
+  }
   return {
-    deviceId: asString(raw.deviceId),
-    updatedAt: asNumber(raw.updatedAt, Date.now()) ?? Date.now(),
-    dms: normalizeAnalysisSide(raw.dms),
-    cms: normalizeAnalysisSide(raw.cms),
+    deviceId: asString(body.deviceId ?? record.deviceId),
+    updatedAt: asNumber(body.updatedAt ?? record.updatedAt, Date.now()) ?? Date.now(),
+    dms,
+    cms,
   };
 }
 
-export function normalizeLiveFrame(raw: Partial<LiveFrameDto> | null | undefined): LiveFrame | null {
+export function mergeAnalysis(...parts: Array<RideAnalysis | null | undefined>): RideAnalysis | null {
+  const present = parts.filter((item): item is RideAnalysis => Boolean(item));
+  if (!present.length) return null;
+  const prose = (text: string | null | undefined) => {
+    const value = text?.trim() ?? "";
+    if (!value || value.toLowerCase() === "short" || !value.includes(" ")) return 0;
+    if (/^[a-z0-9]+([._-][a-z0-9]+)+$/i.test(value)) return 0;
+    return value.length;
+  };
+  const score = (side: AnalysisSide | null | undefined) =>
+    Math.max(prose(side?.description), prose(side?.scene)) + (side?.hazards.length ?? 0) * 8;
+  const richer = (current: AnalysisSide | null, next: AnalysisSide | null) => {
+    if (!current) return next;
+    if (!next) return current;
+    return score(next) > score(current) ? next : current;
+  };
+  return {
+    deviceId: present.find((item) => item.deviceId)?.deviceId ?? "",
+    updatedAt: Math.max(...present.map((item) => item.updatedAt || 0)),
+    dms: present.reduce<AnalysisSide | null>((acc, item) => richer(acc, item.dms), null),
+    cms: present.reduce<AnalysisSide | null>((acc, item) => richer(acc, item.cms), null),
+  };
+}
+
+export function normalizeLiveFrame(
+  raw: Partial<LiveFrameDto> | null | undefined,
+  fallbackChannel?: "dms" | "cms",
+): LiveFrame | null {
   if (!raw || typeof raw !== "object") return null;
-  const channel = raw.channel === "cms" ? "cms" : raw.channel === "dms" ? "dms" : null;
+  const channel =
+    raw.channel === "cms" || raw.channel === "dms" ? raw.channel : fallbackChannel ?? null;
   if (!channel) return null;
   const path = asString(raw.url);
   const fromB64 = jpegDataUriFromBase64(asString(raw.image_b64));
@@ -440,29 +683,145 @@ export function normalizeGuardianSnapshots(raw: unknown): GuardianSnapshot[] {
 
 export function normalizeAlertClip(raw: Partial<AlertClipDto> | null | undefined): AlertClip | null {
   if (!raw || typeof raw !== "object") return null;
-  const id = asString(raw.id);
-  if (!id) return null;
-  const channel: MediaChannel = raw.channel === "cms" ? "cms" : "dms";
+  const row = raw as Partial<AlertClipDto> & Record<string, unknown>;
+  const nested = row.clip;
+  if (nested && typeof nested === "object") return normalizeAlertClip(nested as Partial<AlertClipDto>);
+  const id = asString(row.id) || asString(row.clip_id) || asString(row.clipId) || "clip";
+  const channelRaw = asString(row.channel).toLowerCase();
+  const channel: MediaChannel = channelRaw === "cms" || channelRaw === "cabin" ? "cms" : "dms";
+  const frameList = Array.isArray(row.frames)
+    ? row.frames
+    : Array.isArray(row.stills)
+      ? row.stills
+      : Array.isArray(row.images)
+        ? row.images
+        : [];
+  const frames = frameList
+    .map((frame) => {
+      if (!frame || typeof frame !== "object") return null;
+      const item = frame as { at?: unknown; url?: unknown; image_b64?: unknown; path?: unknown };
+      const at = asNumber(item.at, 0) ?? 0;
+      const path = asString(item.url) || asString(item.path);
+      const fromB64 = jpegDataUriFromBase64(asString(item.image_b64));
+      const imageUrl = path ? absoluteMediaUrl(path) : fromB64;
+      if (!imageUrl) return null;
+      return { at, imageUrl };
+    })
+    .filter((frame): frame is { at: number; imageUrl: string } => Boolean(frame));
+  const videoPath = asString(row.videoUrl) || asString(row.video_url);
+  const videoUrl = videoPath ? absoluteMediaUrl(videoPath) : null;
+  if (!videoUrl && frames.length === 0 && !asString(row.video_b64)) return null;
   return {
     id,
-    rideId: asString(raw.rideId),
-    alertId: asString(raw.alertId),
+    rideId: asString(row.rideId) || asString(row.ride_id),
+    alertId: asString(row.alertId) || asString(row.alert_id),
     channel,
-    startAt: asNumber(raw.startAt, 0) ?? 0,
-    endAt: asNumber(raw.endAt, 0) ?? 0,
-    frames: Array.isArray(raw.frames)
-      ? raw.frames
-          .map((frame) => {
-            const at = asNumber(frame?.at, 0) ?? 0;
-            const path = asString(frame?.url);
-            const fromB64 = jpegDataUriFromBase64(asString(frame?.image_b64));
-            const imageUrl = path ? absoluteMediaUrl(path) : fromB64;
-            if (!imageUrl) return null;
-            return { at, imageUrl };
-          })
-          .filter((frame): frame is { at: number; imageUrl: string } => Boolean(frame))
-      : [],
+    startAt: asNumber(row.startAt ?? row.start_at, 0) ?? 0,
+    endAt: asNumber(row.endAt ?? row.end_at, 0) ?? 0,
+    frames,
     // video_b64 is resolved to a file URL in the API layer (async write).
-    videoUrl: raw.videoUrl ? absoluteMediaUrl(asString(raw.videoUrl)) : null,
+    videoUrl,
   };
+}
+
+function asRole(value: unknown): MeDto["role"] | null {
+  return value === "passenger" || value === "guardian" ? value : null;
+}
+
+export function normalizeSession(raw: Partial<SessionDto> | null | undefined): SessionDto | null {
+  if (!raw || typeof raw !== "object") return null;
+  const token = asString(raw.token);
+  const personId = asString(raw.personId);
+  const role = asRole(raw.role);
+  if (!token || !personId || !role) return null;
+  return {
+    token,
+    expiresAt: asNumber(raw.expiresAt, 0) ?? 0,
+    personId,
+    role,
+    name: asString(raw.name),
+    phone: asString(raw.phone),
+  };
+}
+
+export function normalizeMe(raw: Partial<MeDto> | null | undefined): MeDto | null {
+  if (!raw || typeof raw !== "object") return null;
+  const personId = asString(raw.personId);
+  const role = asRole(raw.role);
+  if (!personId || !role) return null;
+  return {
+    personId,
+    name: asString(raw.name),
+    phone: asString(raw.phone),
+    role,
+    currentTrip: raw.currentTrip ?? null,
+  };
+}
+
+export function normalizePassengerLink(raw: Partial<PassengerLinkDto> | null | undefined): PassengerLink | null {
+  if (!raw || typeof raw !== "object") return null;
+  const id = asString(raw.id);
+  if (!id) return null;
+  const phone = asString(raw.phone);
+  return {
+    id,
+    passengerId: asString(raw.passengerId),
+    name: asString(raw.name) || phone || "Passenger",
+    phone,
+    relationship: asString(raw.relationship),
+    notify: asBoolean(raw.notify, true),
+    watch: asBoolean(raw.watch, true),
+    talk: asBoolean(raw.talk, true),
+    linkedAt: asNumber(raw.linkedAt),
+  };
+}
+
+export function normalizePassengerLinks(raw: unknown): PassengerLink[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { passengers?: unknown }).passengers)
+      ? (raw as { passengers: unknown[] }).passengers
+      : [];
+  return list
+    .map((item) => normalizePassengerLink(item as PassengerLinkDto))
+    .filter((item): item is PassengerLink => Boolean(item));
+}
+
+export function normalizeOccupants(raw: unknown): TripOccupant[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { occupants?: unknown }).occupants)
+      ? (raw as { occupants: unknown[] }).occupants
+      : [];
+  return list
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const row = item as { personId?: unknown; role?: unknown; name?: unknown };
+      const personId = asString(row.personId);
+      const name = asString(row.name);
+      if (!personId && !name) return null;
+      return { personId, role: asString(row.role), name: name || "Rider" };
+    })
+    .filter((item): item is TripOccupant => Boolean(item));
+}
+
+/** Trip id from GET /v1/me `currentTrip`, which may be an id or a trip row. */
+export function tripIdFromCurrent(current: unknown, trips: HistoryRide[]): string | null {
+  if (typeof current === "string" && current.trim()) {
+    const id = current.trim();
+    const match = trips.find((trip) => trip.id === id || trip.rideId === id);
+    return match?.id ?? id;
+  }
+  if (current && typeof current === "object") {
+    const row = current as { id?: unknown; tripId?: unknown; rideId?: unknown };
+    const id = asString(row.tripId) || asString(row.id);
+    if (id) return id;
+    const rideId = asString(row.rideId);
+    if (rideId) {
+      const match = trips.find((trip) => trip.rideId === rideId && trip.status === "active") ?? trips.find((trip) => trip.rideId === rideId);
+      return match?.id ?? null;
+    }
+  }
+  const active = trips.find((trip) => trip.status === "active");
+  return active?.id ?? trips[0]?.id ?? null;
 }

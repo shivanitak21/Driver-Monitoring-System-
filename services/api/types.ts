@@ -1,4 +1,5 @@
 import type {
+  AccountRole,
   AlertKind,
   AnalysisSide,
   Coordinate,
@@ -34,6 +35,13 @@ export type RideDto = {
   endedAt: number | null;
   /** Ordered GPS points for map (history open / ride payload). Max ~200. */
   route?: { latitude: number | null; longitude: number | null }[] | null;
+  tripId?: string;
+  driver?: {
+    known: boolean;
+    rosterKey: string;
+    personId: string;
+    name: string;
+  } | null;
 };
 
 export type AlertDto = {
@@ -60,8 +68,59 @@ export type GuardianDto = {
   name: string;
   relationship: string;
   phone: string;
-  sharing: boolean;
-  lastNotifiedAt: number | null;
+  sharing?: boolean;
+  lastNotifiedAt?: number | null;
+  status?: "pending" | "linked" | string;
+  notify?: boolean;
+  watch?: boolean;
+  talk?: boolean;
+  guardianId?: string | null;
+  linkedAt?: number | null;
+  createdAt?: number | null;
+};
+
+export type PassengerLinkDto = {
+  id: string;
+  passengerId?: string;
+  name?: string;
+  phone?: string;
+  relationship?: string;
+  notify?: boolean;
+  watch?: boolean;
+  talk?: boolean;
+  linkedAt?: number | null;
+};
+
+export type MeDto = {
+  personId: string;
+  name: string;
+  phone: string;
+  role: AccountRole;
+  currentTrip: unknown;
+};
+
+export type SessionDto = {
+  token: string;
+  expiresAt: number;
+  personId: string;
+  role: AccountRole;
+  name: string;
+  phone: string;
+};
+
+export type OtpDto = {
+  ok: boolean;
+  phone: string;
+  expiresAt: number;
+  code?: string;
+};
+
+export type ClaimDto = {
+  ok?: boolean;
+  tripId: string;
+  rideId: string;
+  startedAt: number;
+  occupant?: { personId?: string; role?: string; name?: string };
 };
 
 export type NoticeDto = {
@@ -98,6 +157,9 @@ export type HistoryRideDto = {
   alertCount: number;
   start?: { latitude: number | null; longitude: number | null } | null;
   end?: { latitude: number | null; longitude: number | null } | null;
+  rideId?: string;
+  passengerId?: string;
+  driver?: { known?: boolean; name?: string } | null;
 };
 
 export type AnalysisDto = RideAnalysis;
@@ -215,10 +277,21 @@ export type TelemetryRequest = {
 };
 
 export type CreateGuardianRequest = {
-  name: string;
+  name?: string;
   relationship?: string;
   phone?: string;
   sharing?: boolean;
+  notify?: boolean;
+  watch?: boolean;
+  talk?: boolean;
+};
+
+export type GuardianLinkPatch = {
+  name?: string;
+  relationship?: string;
+  notify?: boolean;
+  watch?: boolean;
+  talk?: boolean;
 };
 
 export type ShareResponse = {

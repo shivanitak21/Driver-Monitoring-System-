@@ -1,4 +1,6 @@
+import { currentAuthToken } from "@/services/api/authToken";
 import { REQUEST_TIMEOUT_MS, apiBaseUrl } from "@/services/api/config";
+import { notifyUnauthorized } from "@/services/api/sessionEvents";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -71,6 +73,8 @@ export async function apiRequest<T>(
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const publicAuth = path.includes("/v1/session");
+  const token = publicAuth ? null : currentAuthToken();
 
   try {
     const response = await fetch(url.toString(), {
@@ -78,6 +82,7 @@ export async function apiRequest<T>(
       headers: {
         Accept: "application/json",
         ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: controller.signal,
@@ -105,6 +110,8 @@ export async function apiRequest<T>(
 
     if (!response.ok) {
       const detail = detailFromBody(parsed, response.statusText || "Request failed");
+      const signedOut = response.status === 401 || /sign in required/i.test(detail);
+      if (signedOut && !publicAuth) notifyUnauthorized();
       throw new ApiError(detail, {
         status: response.status,
         detail,

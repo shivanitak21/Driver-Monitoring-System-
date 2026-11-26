@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
 import { WebView } from "react-native-webview";
 
 import { AppText } from "@/components/ui/AppText";
-import { bustMediaUrl } from "@/services/api/media";
+import { authedImageSource, bustMediaUrl } from "@/services/api/media";
 import { services } from "@/services/createServices";
 import { buildLiveKitWatchHtml } from "@/services/media/livekitWatchHtml";
 import { useRideStore } from "@/stores/useRideStore";
@@ -33,6 +33,8 @@ type Props = {
   driverPane?: number;
   cabinPane?: number;
   onAspect?: (channel: "driver" | "cabin", ratio: number) => void;
+  driverCaption?: string | null;
+  cabinCaption?: string | null;
 };
 
 /**
@@ -54,6 +56,8 @@ export function CabinWatchPlayer({
   driverPane = 1,
   cabinPane = 1,
   onAspect,
+  driverCaption,
+  cabinCaption,
 }: Props) {
   const webRef = useRef<WebView>(null);
   const pageBase = "http://localhost";
@@ -62,6 +66,8 @@ export function CabinWatchPlayer({
   const htmlSelected = selected === "cms" ? "cabin" : "driver";
   const [localSample, setLocalSample] = useState<LocalVideoSample | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [streaming, setStreaming] = useState(false);
+  const [playerNote, setPlayerNote] = useState<string | null>(null);
 
   const html = useMemo(() => {
     if (session.mode !== "livekit" || !session.url || !session.token) return null;
@@ -80,9 +86,9 @@ export function CabinWatchPlayer({
 
   useEffect(() => {
     webRef.current?.injectJavaScript(
-      `try{window.__vmsSetLayout&&window.__vmsSetLayout(${JSON.stringify(htmlLayout)});window.__vmsSetSelected&&window.__vmsSetSelected(${JSON.stringify(htmlSelected)});window.__vmsSetPanes&&window.__vmsSetPanes(${driverPane},${cabinPane});}catch(e){};true;`,
+      `try{window.__vmsSetLayout&&window.__vmsSetLayout(${JSON.stringify(htmlLayout)});window.__vmsSetSelected&&window.__vmsSetSelected(${JSON.stringify(htmlSelected)});window.__vmsSetPanes&&window.__vmsSetPanes(${driverPane},${cabinPane});window.__vmsSetReading&&window.__vmsSetReading(${JSON.stringify(driverCaption ?? "")},${JSON.stringify(cabinCaption ?? "")});}catch(e){};true;`,
     );
-  }, [cabinPane, driverPane, htmlLayout, htmlSelected]);
+  }, [cabinCaption, cabinPane, driverCaption, driverPane, htmlLayout, htmlSelected]);
 
   // Local mode: poll JPEG stills (~2s). Do not treat image_b64 as video.
   useEffect(() => {
@@ -127,6 +133,13 @@ export function CabinWatchPlayer({
           backgroundColor: "#000",
         },
         web: { height, backgroundColor: "#000" },
+        note: {
+          position: "absolute",
+          left: 12,
+          right: 12,
+          bottom: 12,
+          alignItems: "center",
+        },
         fallback: {
           flex: 1,
           alignItems: "center",
@@ -147,6 +160,17 @@ export function CabinWatchPlayer({
           borderRadius: 999,
           backgroundColor: "rgba(0,0,0,0.55)",
         },
+        caption: {
+          position: "absolute",
+          left: 12,
+          right: 12,
+          bottom: 12,
+          zIndex: 2,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          borderRadius: 12,
+          backgroundColor: "rgba(8,9,12,0.72)",
+        },
       }),
     [broad, height],
   );
@@ -166,7 +190,7 @@ export function CabinWatchPlayer({
               onPress={() => onSelect("dms")}
             >
               {driverUri ? (
-                <Image source={{ uri: driverUri }} style={styles.image} contentFit="contain" />
+                <Image source={authedImageSource(driverUri) ?? { uri: driverUri }} style={styles.image} contentFit="contain" cachePolicy="none" />
               ) : (
                 <View style={styles.fallback}>
                   <AppText variant="caption" style={{ color: "#F5F6F7" }}>
@@ -174,6 +198,13 @@ export function CabinWatchPlayer({
                   </AppText>
                 </View>
               )}
+              {driverCaption ? (
+                <View style={styles.caption} pointerEvents="none">
+                  <AppText numberOfLines={3} style={{ color: "#FFFFFF", fontSize: 14, lineHeight: 18, textAlign: "center" }}>
+                    {driverCaption}
+                  </AppText>
+                </View>
+              ) : null}
               <View style={styles.tag} pointerEvents="none">
                 <AppText variant="caption" style={{ color: "#F5F6F7" }}>
                   Driver
@@ -187,7 +218,7 @@ export function CabinWatchPlayer({
               onPress={() => onSelect("cms")}
             >
               {cabinUri ? (
-                <Image source={{ uri: cabinUri }} style={styles.image} contentFit="contain" />
+                <Image source={authedImageSource(cabinUri) ?? { uri: cabinUri }} style={styles.image} contentFit="contain" cachePolicy="none" />
               ) : (
                 <View style={styles.fallback}>
                   <AppText variant="caption" style={{ color: "#F5F6F7" }}>
@@ -195,6 +226,13 @@ export function CabinWatchPlayer({
                   </AppText>
                 </View>
               )}
+              {cabinCaption ? (
+                <View style={styles.caption} pointerEvents="none">
+                  <AppText numberOfLines={3} style={{ color: "#FFFFFF", fontSize: 14, lineHeight: 18, textAlign: "center" }}>
+                    {cabinCaption}
+                  </AppText>
+                </View>
+              ) : null}
               <View style={styles.tag} pointerEvents="none">
                 <AppText variant="caption" style={{ color: "#F5F6F7" }}>
                   Cabin
@@ -220,6 +258,20 @@ export function CabinWatchPlayer({
             </AppText>
           </View>
         )}
+        {layout !== "cms" && driverCaption ? (
+          <View style={styles.caption} pointerEvents="none">
+            <AppText numberOfLines={3} style={{ color: "#FFFFFF", fontSize: 14, lineHeight: 18, textAlign: "center" }}>
+              {driverCaption}
+            </AppText>
+          </View>
+        ) : null}
+        {layout === "cms" && cabinCaption ? (
+          <View style={styles.caption} pointerEvents="none">
+            <AppText numberOfLines={3} style={{ color: "#FFFFFF", fontSize: 14, lineHeight: 18, textAlign: "center" }}>
+              {cabinCaption}
+            </AppText>
+          </View>
+        ) : null}
         <View style={styles.tag} pointerEvents="none">
           <AppText variant="caption" style={{ color: "#F5F6F7" }}>
             Local still · JPEG
@@ -258,15 +310,23 @@ export function CabinWatchPlayer({
         allowsInlineMediaPlayback
         allowsFullscreenVideo
         setSupportMultipleWindows={false}
-        androidLayerType={Platform.OS === "android" ? "hardware" : undefined}
+        onLoadEnd={() => {
+          webRef.current?.injectJavaScript(
+            `try{window.__vmsSetReading&&window.__vmsSetReading(${JSON.stringify(driverCaption ?? "")},${JSON.stringify(cabinCaption ?? "")});}catch(e){};true;`,
+          );
+        }}
         onMessage={(event) => {
           try {
             const message = JSON.parse(event.nativeEvent.data) as {
               type?: string;
+              message?: string;
               channel?: MediaChannel | "driver" | "cabin";
               width?: number;
               height?: number;
             };
+            if (message.type === "track") setStreaming(true);
+            if (message.type === "error" && message.message) setPlayerNote(message.message);
+            if (message.type === "status" && message.message) setPlayerNote(message.message);
             if (message.type === "select" && (message.channel === "dms" || message.channel === "cms")) {
               onSelect(message.channel);
             }
@@ -284,6 +344,13 @@ export function CabinWatchPlayer({
           }
         }}
       />
+      {playerNote && !streaming ? (
+        <View style={styles.note} pointerEvents="none">
+          <AppText variant="caption" style={{ color: "#F5F6F7" }}>
+            {playerNote}
+          </AppText>
+        </View>
+      ) : null}
     </View>
   );
 }

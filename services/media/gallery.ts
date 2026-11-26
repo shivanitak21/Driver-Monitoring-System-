@@ -1,6 +1,8 @@
 import * as FileSystem from "expo-file-system/legacy";
 import * as MediaLibrary from "expo-media-library";
 
+import { currentAuthToken } from "@/services/api/authToken";
+
 type Granular = "audio" | "photo" | "video";
 
 function libraryMessage(error: unknown) {
@@ -44,6 +46,20 @@ export async function saveBase64File(base64: string, filename: string) {
     encoding: FileSystem.EncodingType.Base64,
   });
   return path;
+}
+
+/** Download a protected clip or recording. The media routes require the bearer token. */
+export async function downloadAuthedFile(url: string, filename: string) {
+  if (!url) throw new Error("No file URL to download.");
+  const path = cachePath(filename.replace(/[^\w.-]+/g, "-"));
+  const token = currentAuthToken();
+  const result = await FileSystem.downloadAsync(url, path, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+  if (result.status && result.status >= 400) {
+    throw new Error("The clip file could not be downloaded.");
+  }
+  return result.uri;
 }
 
 /** Download a remote JPEG and save it to the device photo library. */

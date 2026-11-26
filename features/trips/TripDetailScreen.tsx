@@ -15,7 +15,7 @@ import { useTheme } from "@/providers/ThemeProvider";
 import { services } from "@/services/createServices";
 import { useRideStore } from "@/stores/useRideStore";
 import type { RideDto } from "@/services/api/types";
-import type { Coordinate } from "@/types/domain";
+import type { Coordinate, TripOccupant } from "@/types/domain";
 import { selectionFeedback } from "@/utils/haptics";
 
 function usableRoute(points: Coordinate[] | null | undefined): Coordinate[] {
@@ -53,6 +53,7 @@ export function TripDetailScreen() {
     : undefined;
 
   const [historyRideDetail, setHistoryRideDetail] = useState<RideDto | null>(null);
+  const [occupants, setOccupants] = useState<TripOccupant[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
@@ -66,11 +67,14 @@ export function TripDetailScreen() {
     setHistoryLoading(true);
     setHistoryError(null);
     const at = startedAtMs != null && Number.isFinite(startedAtMs) ? startedAtMs : historyRide?.startedAt;
-    void services.api
-      .getRide(id, at)
-      .then((ride) => {
+    void Promise.all([
+      services.api.getRide(id, at),
+      services.api.listOccupants(id).catch(() => [] as TripOccupant[]),
+    ])
+      .then(([ride, people]) => {
         if (!alive) return;
         setHistoryRideDetail(ride);
+        setOccupants(people);
       })
       .catch((error: Error) => {
         if (!alive) return;
@@ -201,6 +205,16 @@ export function TripDetailScreen() {
             <StatusChip label={`score ${historyRideDetail?.score ?? historyRide.score}`} tone="muted" />
             <StatusChip label={`${historyRide.alertCount} alerts`} tone="muted" />
           </View>
+          {historyRide.driverName || (historyRideDetail?.driver?.known && historyRideDetail.driver.name) ? (
+            <AppText variant="caption">
+              Driver · {historyRide.driverName || historyRideDetail?.driver?.name}
+            </AppText>
+          ) : null}
+          {occupants.length > 0 ? (
+            <AppText variant="caption">
+              On this trip · {occupants.map((person) => person.name).filter(Boolean).join(", ")}
+            </AppText>
+          ) : null}
           <Pressable
             onPress={() => {
               void selectionFeedback();

@@ -20,8 +20,8 @@ const labelFor: Record<SafetyStatus, string> = {
 /** Mostly monochrome; only emergency uses red. */
 export function statusColor(colors: Palette, status: SafetyStatus) {
   if (status === "emergency") return colors.danger;
-  if (status === "caution") return colors.inkMuted;
-  return colors.ink;
+  if (status === "caution") return colors.amber;
+  return colors.lime;
 }
 
 export function ScoreRing({

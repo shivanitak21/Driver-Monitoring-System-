@@ -12,9 +12,18 @@ import {
 } from "@/data/fleet";
 import { DESTINATION_LABEL, ORIGIN_LABEL, labelAt, routeTotalM, sampleAt, shiftCoordinate } from "@/data/route";
 import { defaultDeviceId, defaultRideId } from "@/services/api/config";
-// defaultDeviceId used by bootstrapLive / refreshHistory
+import { currentAuthToken } from "@/services/api/authToken";
+import { ApiError } from "@/services/api/http";
+import { mergeAnalysis, tripIdFromCurrent } from "@/services/api/normalize";
 import type { AlertStatusFilter, RideDto } from "@/services/api/types";
 import { describeServiceError, services } from "@/services/createServices";
+import { useSessionStore } from "@/stores/useSessionStore";
+
+/** 401 already clears the session. Background calls must not surface that as a red screen. */
+function rethrowUnlessSignedOut(error: unknown): void {
+  if (error instanceof ApiError && (error.status === 401 || /sign in required/i.test(error.detail))) return;
+  throw error;
+}
 import { assess, riskLine, type RiskAssessment } from "@/services/risk";
 import type {
   AlertKind,
@@ -30,6 +39,7 @@ import type {
   HistoryRide,
   LiveFrame,
   MediaChannel,
+  PassengerLink,
   RideAnalysis,
   SafetyAlert,
   SafetyStatus,
@@ -38,18 +48,13 @@ import type {
   VideoSession,
 } from "@/types/domain";
 
-function primaryGuardianId(guardians: Guardian[]): string | null {
-  const sharing = guardians.find((g) => g.sharing);
-  return (sharing ?? guardians[0])?.id ?? null;
-}
-
-const HOUR = 1000 * 60 * 60;
-
 let sequence = 1;
 function uid(prefix: string) {
   sequence += 1;
   return `${prefix}-${sequence}`;
 }
+
+const HOUR = 1000 * 60 * 60;
 
 const COPY: Record<AlertKind, { title: string; detail: string; evidence?: boolean }> = {
   harsh_braking: {
@@ -198,7 +203,11 @@ export type ConnectionState = "idle" | "connecting" | "live" | "degraded" | "err
 type RideState = {
   liveMode: boolean;
   rideId: string;
+  /** Journey id from GET /v1/me/trips. Null until a trip is opened. */
+  tripId: string | null;
   deviceId: string;
+  driverName: string;
+  tripEndedNote: string | null;
   booting: boolean;
   refreshing: boolean;
   connection: ConnectionState;
@@ -238,6 +247,7 @@ type RideState = {
   updatedAt: string | null;
   shareLink: string | null;
   history: HistoryRide[];
+  passengers: PassengerLink[];
   analysis: RideAnalysis | null;
   analysisError: string | null;
   frameDms: LiveFrame | null;
@@ -263,8 +273,14 @@ type RideState = {
   confirmSos: () => Promise<void>;
   shareTrip: () => Promise<void>;
   toggleSharing: (id: string) => Promise<void>;
+  updateGuardian: (
+    id: string,
+    patch: { name?: string; relationship?: string; notify?: boolean; watch?: boolean; talk?: boolean },
+  ) => Promise<void>;
   addGuardian: (input: { name: string; relationship: string; phone: string }) => Promise<void>;
-  removeGuardian: (id: string) => void;
+  removeGuardian: (id: string) => Promise<void>;
+  leavePassenger: (id: string) => Promise<void>;
+  openTrip: (tripId: string) => Promise<void>;
   setCabinConsent: (value: boolean) => void;
   setFeedFault: (value: boolean) => void;
   setOfflineOverride: (value: boolean) => void;
@@ -321,6 +337,44 @@ function deriveMotion(distanceM: number, direction: 1 | -1) {
 const initialMotion = deriveMotion(startDistance, 1);
 const liveMode = services.live;
 
+function rideKeys(rideId: string, tripId: string | null): string[] {
+  return [rideId, tripId ?? ""].filter((id, index, all) => Boolean(id) && all.indexOf(id) === index);
+}
+
+async function readAnalysis(rideId: string, tripId: string | null): Promise<RideAnalysis | null> {
+  if (!services.api) return null;
+  let merged: RideAnalysis | null = null;
+  for (const id of rideKeys(rideId, tripId)) {
+    const [plain, dms, cms] = await Promise.all([
+      services.api.getAnalysis(id).catch(() => null),
+      services.api.getAnalysis(id, "dms").catch(() => null),
+      services.api.getAnalysis(id, "cms").catch(() => null),
+    ]);
+    merged = mergeAnalysis(merged, plain, dms, cms);
+  }
+  return merged && (merged.dms || merged.cms) ? merged : merged;
+}
+
+async function readAlerts(
+  rideId: string,
+  tripId: string | null,
+  startedAt: number | null,
+): Promise<SafetyAlert[]> {
+  if (!services.api) return [];
+  let best: SafetyAlert[] = [];
+  let lastError: unknown = null;
+  for (const id of rideKeys(rideId, tripId)) {
+    try {
+      const rows = await services.api.listAlerts(id, "all", undefined, startedAt);
+      if (rows.length > best.length) best = rows;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (best.length === 0 && lastError) throw lastError;
+  return best;
+}
+
 function mergeAlert(alerts: SafetyAlert[], alert: SafetyAlert): SafetyAlert[] {
   const without = alerts.filter((item) => item.id !== alert.id);
   return [alert, ...without].sort((a, b) => b.at - a.at);
@@ -331,7 +385,10 @@ export const useRideStore = create<RideState>()(
     (set, get) => ({
       liveMode,
       rideId: defaultRideId(),
+      tripId: null,
       deviceId: defaultDeviceId(),
+      driverName: "",
+      tripEndedNote: null,
       booting: true,
       refreshing: false,
       connection: liveMode ? "connecting" : "idle",
@@ -370,6 +427,7 @@ export const useRideStore = create<RideState>()(
       updatedAt: null,
       shareLink: `vms://trip/${defaultRideId()}`,
       history: [],
+      passengers: [],
       analysis: null,
       analysisError: null,
       frameDms: null,
@@ -399,7 +457,8 @@ export const useRideStore = create<RideState>()(
       tick: (dtMs) => {
         if (get().liveMode) return;
         const state = get();
-        let distanceM = state.distanceM + state.direction * (state.speedKmh / 3.6) * (dtMs / 1000);
+        const speedKmh = state.speedKmh ?? 0;
+        let distanceM = state.distanceM + state.direction * (speedKmh / 3.6) * (dtMs / 1000);
         let direction = state.direction;
         let leg = state.leg;
         if (distanceM >= routeTotalM) {
@@ -474,13 +533,14 @@ export const useRideStore = create<RideState>()(
       setFollow: (follow) => set({ follow }),
       acknowledge: async (id) => {
         const state = get();
+        if (state.liveMode && useSessionStore.getState().session?.role === "passenger") return;
         if (state.liveMode && services.api) {
           try {
             const alert = await services.api.acknowledgeAlert(id);
             set({ alerts: mergeAlert(get().alerts, alert), lastSyncedAt: Date.now() });
           } catch (error) {
             set({ connectionError: describeServiceError(error) });
-            throw error;
+            rethrowUnlessSignedOut(error);
           }
           return;
         }
@@ -490,6 +550,7 @@ export const useRideStore = create<RideState>()(
       },
       acknowledgeAll: async () => {
         const state = get();
+        if (state.liveMode && useSessionStore.getState().session?.role === "passenger") return;
         const open = state.alerts.filter((alert) => !alert.acknowledged);
         if (state.liveMode && services.api) {
           try {
@@ -499,7 +560,7 @@ export const useRideStore = create<RideState>()(
             await get().refreshAlerts("all");
           } catch (error) {
             set({ connectionError: describeServiceError(error) });
-            throw error;
+            rethrowUnlessSignedOut(error);
           }
           return;
         }
@@ -516,18 +577,16 @@ export const useRideStore = create<RideState>()(
             passenger: state.passengerName,
           });
 
-          if (state.liveMode && services.api) {
-            const [alerts, guardians, notices, ride] = await Promise.all([
-              services.api.listAlerts(state.rideId, "all"),
-              services.api.listGuardians(state.rideId),
-              services.api.listNotices(state.rideId),
-              services.api.getRide(state.rideId),
-            ]);
+        if (state.liveMode && services.api && state.tripId) {
+          const [alerts, notices, ride] = await Promise.all([
+            readAlerts(state.rideId, state.tripId, state.startedAt),
+            services.api.listNotices(state.rideId, state.startedAt),
+            services.api.getRide(state.tripId),
+          ]);
             get().applyRide(ride);
             set({
               sosPrompt: false,
               alerts,
-              guardians,
               notices,
               lastSyncedAt: Date.now(),
               connectionError: null,
@@ -569,11 +628,14 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ sosPrompt: false, connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       shareTrip: async () => {
         const state = get();
+        if (state.liveMode && useSessionStore.getState().session?.role === "guardian") {
+          throw new Error("Only a passenger can share a trip.");
+        }
         try {
           if (state.liveMode && services.api) {
             const shared = await services.api.shareTrip(state.rideId);
@@ -606,47 +668,78 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       toggleSharing: async (id) => {
         const state = get();
+        const current = state.guardians.find((guardian) => guardian.id === id);
+        if (!current) return;
         if (state.liveMode && services.api) {
           try {
-            const result = await services.api.toggleSharing(state.rideId, id);
+            const link = await services.api.patchGuardian(id, { notify: !current.sharing });
             set({
-              guardians: state.guardians.map((guardian) =>
-                guardian.id === result.id ? { ...guardian, sharing: result.sharing } : guardian,
-              ),
+              guardians: state.guardians.map((guardian) => (guardian.id === link.id ? link : guardian)),
               connectionError: null,
             });
           } catch (error) {
             set({ connectionError: describeServiceError(error) });
-            throw error;
+            rethrowUnlessSignedOut(error);
           }
           return;
         }
         set({
           guardians: state.guardians.map((guardian) =>
-            guardian.id === id ? { ...guardian, sharing: !guardian.sharing } : guardian,
+            guardian.id === id ? { ...guardian, sharing: !guardian.sharing, notify: !guardian.sharing } : guardian,
+          ),
+        });
+      },
+      updateGuardian: async (id, patch) => {
+        const state = get();
+        if (state.liveMode && services.api) {
+          try {
+            const link = await services.api.patchGuardian(id, patch);
+            set({
+              guardians: get().guardians.map((guardian) => (guardian.id === link.id ? link : guardian)),
+              connectionError: null,
+            });
+          } catch (error) {
+            set({ connectionError: describeServiceError(error) });
+            rethrowUnlessSignedOut(error);
+          }
+          return;
+        }
+        set({
+          guardians: state.guardians.map((guardian) =>
+            guardian.id === id
+              ? {
+                  ...guardian,
+                  ...patch,
+                  sharing: patch.notify ?? guardian.sharing,
+                }
+              : guardian,
           ),
         });
       },
       addGuardian: async (input) => {
         const state = get();
+        const phone = input.phone.trim();
         if (state.liveMode && services.api) {
           try {
+            if (!phone) throw new Error("Phone is required.");
             await services.api.addGuardian(state.rideId, {
               name: input.name.trim(),
               relationship: input.relationship.trim(),
-              phone: input.phone.trim(),
-              sharing: true,
+              phone,
+              notify: true,
+              watch: true,
+              talk: true,
             });
-            const guardians = await services.api.listGuardians(state.rideId);
+            const guardians = await services.api.listGuardians();
             set({ guardians, connectionError: null, lastSyncedAt: Date.now() });
           } catch (error) {
             set({ connectionError: describeServiceError(error) });
-            throw error;
+            rethrowUnlessSignedOut(error);
           }
           return;
         }
@@ -657,16 +750,47 @@ export const useRideStore = create<RideState>()(
               id: uid("guardian"),
               name: input.name.trim(),
               relationship: input.relationship.trim(),
-              phone: input.phone.trim(),
+              phone,
               sharing: true,
+              notify: true,
+              watch: true,
+              talk: true,
+              status: "linked",
               lastNotifiedAt: null,
             },
           ],
         });
       },
-      removeGuardian: (id) => {
-        if (get().liveMode) return;
+      removeGuardian: async (id) => {
+        const state = get();
+        if (state.liveMode && services.api) {
+          try {
+            await services.api.deleteGuardian(id);
+            set({
+              guardians: get().guardians.filter((guardian) => guardian.id !== id),
+              connectionError: null,
+            });
+          } catch (error) {
+            set({ connectionError: describeServiceError(error) });
+            rethrowUnlessSignedOut(error);
+          }
+          return;
+        }
         set({ guardians: get().guardians.filter((guardian) => guardian.id !== id) });
+      },
+      leavePassenger: async (id) => {
+        if (!services.api) return;
+        try {
+          await services.api.leavePassenger(id);
+          set({
+            passengers: get().passengers.filter((person) => person.id !== id),
+            connectionError: null,
+          });
+          await get().refreshHistory();
+        } catch (error) {
+          set({ connectionError: describeServiceError(error) });
+          rethrowUnlessSignedOut(error);
+        }
       },
       setCabinConsent: (cabinConsent) => set({ cabinConsent }),
       setFeedFault: (feedFault) => set({ feedFault }),
@@ -742,7 +866,14 @@ export const useRideStore = create<RideState>()(
         const state = get();
         set({
           rideId: ride.id || state.rideId,
+          tripId: ride.tripId || state.tripId,
           deviceId: ride.deviceId || state.deviceId || DEVICE_ID,
+          driverName:
+            ride.driver == null
+              ? state.driverName
+              : ride.driver.known && ride.driver.name
+                ? ride.driver.name
+                : "",
           passengerName: ride.passenger || state.passengerName,
           safetyStatus: ride.safetyStatus,
           driverState: ride.driverState,
@@ -782,9 +913,72 @@ export const useRideStore = create<RideState>()(
         });
       },
       setConnection: (connection, error = null) => set({ connection, connectionError: error }),
+      openTrip: async (tripKey) => {
+        if (!services.api) return;
+        const key = tripKey.trim();
+        if (!key) return;
+        set({ connection: "connecting", connectionError: null, tripEndedNote: null });
+        try {
+          const ride = await services.api.getRide(key);
+          get().applyRide(ride);
+          const channel = get().rideId;
+          const startedAt = ride.startedAt;
+          const [alerts, notices, analysis] = await Promise.all([
+            readAlerts(channel, ride.tripId || key, startedAt),
+            services.api.listNotices(channel, startedAt).catch(() => [] as GuardianNotice[]),
+            readAnalysis(channel, ride.tripId || key),
+          ]);
+          const ended = ride.status === "ended";
+          set({
+            tripId: ride.tripId || key,
+            alerts,
+            notices,
+            analysis,
+            analysisError: null,
+            booting: false,
+            connection: "live",
+            connectionError: null,
+            tripEndedNote: ended
+              ? "This journey is over. You can still open alerts and clips."
+              : null,
+            lastSyncedAt: Date.now(),
+          });
+          if (useSessionStore.getState().session?.role === "guardian" && !ended) {
+            void get().refreshFrames();
+          }
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 410) {
+            set({
+              tripId: key,
+              booting: false,
+              connection: "live",
+              rideStatus: "ended",
+              tripEndedNote: "This journey is over. You can still open alerts and clips.",
+              connectionError: null,
+            });
+            return;
+          }
+          set({
+            booting: false,
+            connection: "error",
+            connectionError: describeServiceError(error),
+          });
+          rethrowUnlessSignedOut(error);
+        }
+      },
       bootstrapLive: async () => {
         if (!services.api) {
           set({ booting: false, connection: "idle", liveMode: false });
+          return;
+        }
+        if (!currentAuthToken()) {
+          set({
+            booting: false,
+            connection: "idle",
+            liveMode: true,
+            tripId: null,
+            connectionError: null,
+          });
           return;
         }
         set({
@@ -796,33 +990,72 @@ export const useRideStore = create<RideState>()(
           routeShift: null,
         });
         try {
-          const health = await services.api.health();
-          const rideId = health.ride || get().rideId || defaultRideId();
-          const deviceId = get().deviceId || defaultDeviceId();
-          const [ride, alerts, guardians, notices, history, analysis] = await Promise.all([
-            services.api.getRide(rideId),
-            services.api.listAlerts(rideId, "all"),
-            services.api.listGuardians(rideId),
-            services.api.listNotices(rideId),
-            services.api.listHistory(deviceId),
-            services.api.getAnalysis(rideId).catch(() => null),
+          await services.api.health().catch(() => null);
+          const [me, history] = await Promise.all([
+            services.api.getMe(),
+            services.api.listHistory(),
           ]);
-          get().applyRide(ride);
-          set({
-            rideId,
-            alerts,
-            guardians,
-            notices,
-            history,
-            analysis,
-            analysisError: null,
-            booting: false,
-            connection: "live",
-            connectionError: null,
-            lastSyncedAt: Date.now(),
-          });
-          void get().refreshFrames();
+          const session = useSessionStore.getState().session;
+          if (session && (me.role !== session.role || me.personId !== session.personId)) {
+            useSessionStore.getState().setSession({
+              ...session,
+              role: me.role,
+              personId: me.personId || session.personId,
+              name: me.name || session.name,
+              phone: me.phone || session.phone,
+            });
+          }
+          if (me.role === "guardian") {
+            const passengers = await services.api.listPassengers();
+            set({ passengers, guardians: [] });
+          } else {
+            const guardians = await services.api.listGuardians();
+            set({ guardians, passengers: [] });
+          }
+          set({ history });
+          const pending = useSessionStore.getState().pendingTripId;
+          let currentId: string | null = pending || null;
+          if (me.role === "passenger") {
+            const joined = useSessionStore.getState().joinedTripId;
+            const still = history.find((trip) => trip.id === joined && trip.status === "active");
+            if (joined && !still && get().tripId !== joined) useSessionStore.getState().setJoinedTripId(null);
+            if (pending || still?.id) useSessionStore.getState().setJoinedTripId(pending || still?.id || null);
+            currentId = pending || still?.id || get().tripId || null;
+          } else {
+            currentId = pending || tripIdFromCurrent(me.currentTrip, history);
+          }
+          if (pending) useSessionStore.getState().setPendingTripId(null);
+          if (!currentId) {
+            if (me.role === "passenger" && useSessionStore.getState().joinedTripId) {
+              set({
+                booting: false,
+                connection: "live",
+                connectionError: null,
+                lastSyncedAt: Date.now(),
+              });
+              return;
+            }
+            set({
+              tripId: null,
+              alerts: [],
+              notices: [],
+              booting: false,
+              connection: "live",
+              connectionError: null,
+              rideStatus: "ended",
+              lastSyncedAt: Date.now(),
+            });
+            return;
+          }
+          await get().openTrip(currentId);
         } catch (error) {
+          if (
+            error instanceof ApiError &&
+            error.status === 403 &&
+            /passenger or guardian/i.test(error.detail)
+          ) {
+            useSessionStore.getState().clearSession();
+          }
           set({
             booting: false,
             connection: "error",
@@ -831,17 +1064,11 @@ export const useRideStore = create<RideState>()(
         }
       },
       refreshAlerts: async (_status = "all", _channel, startedAt) => {
-        if (!services.api) return;
+        if (!services.api || !get().tripId) return;
         set({ refreshing: true });
         try {
-          // Status/channel filters are applied in the UI.
-          // Pass startedAt for a single past trip (FRONTEND.md).
-          const alerts = await services.api.listAlerts(
-            get().rideId,
-            "all",
-            undefined,
-            startedAt ?? null,
-          );
+          const at = startedAt ?? get().startedAt;
+          const alerts = await readAlerts(get().rideId, get().tripId, at);
           set({
             alerts,
             refreshing: false,
@@ -850,32 +1077,38 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ refreshing: false, connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshGuardians: async () => {
         if (!services.api) return;
+        const role = useSessionStore.getState().session?.role;
         set({ refreshing: true });
         try {
-          const guardians = await services.api.listGuardians(get().rideId);
+          if (role === "guardian") {
+            const passengers = await services.api.listPassengers();
+            set({ passengers, refreshing: false, lastSyncedAt: Date.now(), connectionError: null });
+            return;
+          }
+          const guardians = await services.api.listGuardians();
           set({ guardians, refreshing: false, lastSyncedAt: Date.now(), connectionError: null });
         } catch (error) {
           set({ refreshing: false, connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshNotices: async () => {
-        if (!services.api) return;
+        if (!services.api || !get().tripId) return;
         try {
-          const notices = await services.api.listNotices(get().rideId);
+          const notices = await services.api.listNotices(get().rideId, get().startedAt);
           set({ notices, lastSyncedAt: Date.now(), connectionError: null });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshCabin: async () => {
-        if (!services.api) return;
+        if (!services.api || !get().tripId) return;
         try {
           const cabin = await services.api.getCabin(get().rideId);
           set({
@@ -886,32 +1119,50 @@ export const useRideStore = create<RideState>()(
             connectionError: null,
           });
         } catch (error) {
+          if (error instanceof ApiError && error.status === 410) {
+            set({
+              rideStatus: "ended",
+              tripEndedNote: describeServiceError(error),
+              connectionError: null,
+            });
+            return;
+          }
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshHistory: async () => {
         if (!services.api) return;
         try {
-          const history = await services.api.listHistory(get().deviceId || defaultDeviceId());
+          const history = await services.api.listHistory();
           set({ history, lastSyncedAt: Date.now(), connectionError: null });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshAnalysis: async () => {
-        if (!services.api) return;
+        if (!services.api || !get().tripId) return;
         try {
-          const analysis = await services.api.getAnalysis(get().rideId);
-          set({ analysis, analysisError: null, lastSyncedAt: Date.now() });
+          const analysis = await readAnalysis(get().rideId, get().tripId);
+          const next = mergeAnalysis(get().analysis, analysis);
+          set({
+            analysis: next && (next.dms || next.cms) ? next : analysis ?? get().analysis,
+            analysisError: null,
+            lastSyncedAt: Date.now(),
+          });
         } catch (error) {
+          if (error instanceof ApiError && (error.status === 410 || error.status === 403)) {
+            set({ analysisError: null });
+            return;
+          }
           set({ analysisError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshFrames: async () => {
-        if (!services.api) return;
+        if (!services.api || !get().tripId) return;
+        if (useSessionStore.getState().session?.role === "passenger") return;
         const rideId = get().rideId;
         const results = await Promise.allSettled([
           services.api.getLiveFrame(rideId, "dms"),
@@ -938,7 +1189,10 @@ export const useRideStore = create<RideState>()(
         });
       },
       startWatch: async () => {
-        if (!services.api) return;
+        if (!services.api || !get().tripId) return;
+        if (useSessionStore.getState().session?.role !== "guardian") {
+          throw new Error("Only a guardian can watch the cabin.");
+        }
         try {
           const videoSession = await services.api.getVideo(get().rideId, "all");
           set({
@@ -949,7 +1203,7 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       stopWatch: async () => {
@@ -963,11 +1217,14 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       startTalk: async () => {
-        if (!services.api) return;
+        if (!services.api || !get().tripId) return;
+        if (useSessionStore.getState().session?.role !== "guardian") {
+          throw new Error("Only a guardian can talk into the cabin.");
+        }
         try {
           const talkSession = await services.api.startTalk(get().rideId);
           set({
@@ -977,7 +1234,7 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       stopTalk: async () => {
@@ -991,15 +1248,14 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       startRecording: async () => {
-        if (!services.api) return;
-        const guardianId = primaryGuardianId(get().guardians);
-        if (!guardianId) throw new Error("Add a guardian before recording.");
+        if (!services.api || !get().tripId) return;
+        if (useSessionStore.getState().session?.role !== "guardian") return;
         try {
-          const recording = await services.api.startRecording(get().rideId, guardianId);
+          const recording = await services.api.startRecording(get().rideId);
           set({
             activeRecording: recording.status === "recording" ? recording : null,
             recordings: [recording, ...get().recordings.filter((item) => item.id !== recording.id)],
@@ -1008,7 +1264,7 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       stopRecording: async () => {
@@ -1041,14 +1297,14 @@ export const useRideStore = create<RideState>()(
           }
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshRecordings: async () => {
-        if (!services.api) return;
-        const guardianId = primaryGuardianId(get().guardians) ?? undefined;
+        if (!services.api || !get().tripId) return;
+        if (useSessionStore.getState().session?.role === "passenger") return;
         try {
-          const recordings = await services.api.listRecordings(get().rideId, guardianId);
+          const recordings = await services.api.listRecordings(get().rideId, get().startedAt);
           const active = recordings.find((item) => item.status === "recording") ?? null;
           set({
             recordings,
@@ -1058,18 +1314,19 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       addPhoneClip: (clip) => {
         set({ phoneClips: [clip, ...get().phoneClips.filter((item) => item.id !== clip.id)] });
       },
       takeSnapshot: async (channel) => {
-        if (!services.api) throw new Error("API offline");
-        const guardianId = primaryGuardianId(get().guardians);
-        if (!guardianId) throw new Error("Add a guardian before snapping.");
+        if (!services.api || !get().tripId) throw new Error("No open trip.");
+        if (useSessionStore.getState().session?.role !== "guardian") {
+          throw new Error("Only a guardian can snap the cabin.");
+        }
         try {
-          const snap = await services.api.createSnapshot(get().rideId, guardianId, channel);
+          const snap = await services.api.createSnapshot(get().rideId, channel);
           set({
             snapshots: [snap, ...get().snapshots.filter((item) => item.id !== snap.id)],
             lastSyncedAt: Date.now(),
@@ -1078,14 +1335,14 @@ export const useRideStore = create<RideState>()(
           return snap;
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshSnapshots: async () => {
-        if (!services.api) return;
-        const guardianId = primaryGuardianId(get().guardians) ?? undefined;
+        if (!services.api || !get().tripId) return;
+        if (useSessionStore.getState().session?.role === "passenger") return;
         try {
-          const snapshots = await services.api.listSnapshots(get().rideId, guardianId);
+          const snapshots = await services.api.listSnapshots(get().rideId, get().startedAt);
           set({
             snapshots,
             lastSyncedAt: Date.now(),
@@ -1093,28 +1350,47 @@ export const useRideStore = create<RideState>()(
           });
         } catch (error) {
           set({ connectionError: describeServiceError(error) });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       refreshAll: async () => {
         if (!services.api) return;
+        if (!currentAuthToken()) return;
         set({ refreshing: true });
         try {
-          const rideId = get().rideId;
-          const [ride, alerts, guardians, notices, history, analysis] = await Promise.all([
-            services.api.getRide(rideId),
-            services.api.listAlerts(rideId, "all"),
-            services.api.listGuardians(rideId),
-            services.api.listNotices(rideId),
-            services.api.listHistory(get().deviceId || defaultDeviceId()),
-            services.api.getAnalysis(rideId).catch(() => get().analysis),
-          ]);
+          const history = await services.api.listHistory();
+          const role = useSessionStore.getState().session?.role;
+          if (role === "guardian") {
+            const passengers = await services.api.listPassengers();
+            set({ passengers, history });
+          } else {
+            const guardians = await services.api.listGuardians();
+            set({ guardians, history });
+          }
+          const tripId = get().tripId;
+          if (!tripId) {
+            set({
+              refreshing: false,
+              connection: "live",
+              connectionError: null,
+              lastSyncedAt: Date.now(),
+            });
+            return;
+          }
+          const ride = await services.api.getRide(
+            tripId,
+            get().rideStatus === "ended" ? get().startedAt : null,
+          );
           get().applyRide(ride);
+          const channel = get().rideId;
+          const [alerts, notices, analysis] = await Promise.all([
+            readAlerts(channel, get().tripId, get().startedAt),
+            services.api.listNotices(channel, get().startedAt).catch(() => get().notices),
+            readAnalysis(channel, get().tripId),
+          ]);
           set({
             alerts,
-            guardians,
             notices,
-            history,
             analysis,
             analysisError: null,
             refreshing: false,
@@ -1122,37 +1398,36 @@ export const useRideStore = create<RideState>()(
             connectionError: null,
             lastSyncedAt: Date.now(),
           });
-          void get().refreshFrames();
+          if (role === "guardian" && get().rideStatus !== "ended") {
+            void get().refreshFrames();
+          }
         } catch (error) {
           set({
             refreshing: false,
             connection: get().connection === "live" ? "degraded" : "error",
             connectionError: describeServiceError(error),
           });
-          throw error;
+          rethrowUnlessSignedOut(error);
         }
       },
       publishTelemetry: async (fix) => {
-        if (!services.api || !get().liveMode) return;
+        if (!services.api || !get().liveMode || !get().tripId) return;
+        if (useSessionStore.getState().session?.role !== "passenger") return;
+        if (get().rideStatus === "ended") return;
         try {
           const state = get();
-          const body: {
-            latitude: number;
-            longitude: number;
-            heading?: number;
-            speedKmh?: number;
-            etaMin?: number;
-          } = {
+          const ride = await services.api.postTelemetry(state.rideId, {
             latitude: fix.latitude,
             longitude: fix.longitude,
-          };
-          if (Number.isFinite(state.heading)) body.heading = state.heading;
-          if (typeof state.speedKmh === "number") body.speedKmh = state.speedKmh;
-          if (typeof state.etaMin === "number") body.etaMin = state.etaMin;
-          const ride = await services.api.postTelemetry(state.rideId, body);
+          });
           get().applyRide(ride);
-        } catch {
-          // Keep the local fix; socket or next refresh will recover.
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 410) {
+            set({
+              rideStatus: "ended",
+              tripEndedNote: "This journey is over. You can still open alerts and clips.",
+            });
+          }
         }
       },
     }),
@@ -1174,7 +1449,6 @@ export const useRideStore = create<RideState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (!state?.liveMode) return;
-        state.alerts = [];
         state.guardians = [];
         state.notices = [];
         state.fired = [];

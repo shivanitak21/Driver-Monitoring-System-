@@ -48,6 +48,11 @@ export function buildLiveKitWatchHtml(options: {
     }
     .tag.left { left: 10px; }
     .tag.right { right: 10px; }
+    .reading {
+      display: none; position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 4;
+      padding: 8px 12px; border-radius: 12px; text-align: center;
+      background: rgba(8,9,12,0.72); color: #fff; font-size: 14px; line-height: 18px; font-weight: 600;
+    }
     .dot { width: 7px; height: 7px; border-radius: 4px; background: #8B929C; }
     .pane.on .dot { background: #FF453A; }
     #tap {
@@ -65,12 +70,14 @@ export function buildLiveKitWatchHtml(options: {
       <video id="video-driver" playsinline webkit-playsinline autoplay muted></video>
       <span class="tag left"><span class="dot"></span>Driver</span>
       <span class="tag right" id="state-driver">Waiting</span>
+      <span class="reading" id="reading-driver"></span>
     </button>
     <button type="button" class="pane pane-cabin" id="pane-cabin" aria-label="Cabin camera">
       <img class="poster" id="poster-cabin" alt="" />
       <video id="video-cabin" playsinline webkit-playsinline autoplay muted></video>
       <span class="tag left"><span class="dot"></span>Cabin</span>
       <span class="tag right" id="state-cabin">Waiting</span>
+      <span class="reading" id="reading-cabin"></span>
     </button>
   </div>
   <div id="tap">Tap to enable cabin audio</div>
@@ -198,6 +205,17 @@ export function buildLiveKitWatchHtml(options: {
           });
         }
       }
+      window.__vmsSetReading = function (driver, cabin) {
+        function paint(id, text) {
+          var el = document.getElementById(id);
+          if (!el) return;
+          var value = text ? String(text) : "";
+          el.textContent = value;
+          el.style.display = value ? "block" : "none";
+        }
+        paint("reading-driver", driver);
+        paint("reading-cabin", cabin);
+      };
       window.__vmsSetLayout = function (mode) {
         document.documentElement.setAttribute("data-layout", mode === "driver" || mode === "cabin" ? mode : "both");
       };

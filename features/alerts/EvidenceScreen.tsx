@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Linking, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { ScrollView, StyleSheet, View } from "react-native";
 import { Image } from "expo-image";
-import { useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { WebView } from "react-native-webview";
 
 import { Page } from "@/components/layout/Page";
@@ -10,17 +10,24 @@ import { Glass } from "@/components/ui/Glass";
 import { ScreenState } from "@/components/ui/ScreenState";
 import { clock } from "@/constants/format";
 import { ApiError } from "@/services/api/http";
-import { bustMediaUrl } from "@/services/api/media";
+import { authedImageSource, bustMediaUrl } from "@/services/api/media";
 import { services } from "@/services/createServices";
+import { downloadAuthedFile } from "@/services/media/gallery";
 import { useTheme } from "@/providers/ThemeProvider";
 import { useRideStore } from "@/stores/useRideStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import type { AlertClip } from "@/types/domain";
-import { selectionFeedback } from "@/utils/haptics";
 
 function channelLabel(channel?: string | null) {
   if (channel === "cms") return "Cabin";
   if (channel === "dms") return "Driver";
   return channel || "Camera";
+}
+
+function fileUri(uri: string) {
+  if (uri.startsWith("file:") || uri.startsWith("content:")) return uri;
+  if (uri.startsWith("/")) return `file://${uri}`;
+  return uri;
 }
 
 function clipDurationLabel(startAt: number, endAt: number) {
@@ -35,14 +42,22 @@ export function EvidenceScreen() {
   const liveMode = useRideStore((state) => state.liveMode);
   const rideId = useRideStore((state) => state.rideId);
   const { colors } = useTheme();
+  const role = useSessionStore((state) => state.session?.role);
   const [clip, setClip] = useState<AlertClip | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [localVideo, setLocalVideo] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState<string | null>(null);
 
   // Only place the app reads clip id — from the alert payload.
   const clipId = alert?.clipId || null;
 
   useEffect(() => {
+    if (role === "passenger") router.replace("/");
+  }, [role]);
+
+  useEffect(() => {
+    if (role === "passenger") return;
     if (!liveMode || !alert || !clipId || !services.api) {
       setClip(null);
       setError(null);
@@ -75,11 +90,39 @@ export function EvidenceScreen() {
     return () => {
       alive = false;
     };
-  }, [alert, clipId, liveMode, rideId]);
+  }, [alert, clipId, liveMode, rideId, role]);
+
+  useEffect(() => {
+    const url = clip?.videoUrl;
+    if (!url) {
+      setLocalVideo(null);
+      setVideoError(null);
+      return;
+    }
+    if (url.startsWith("file:") || url.startsWith("content:") || url.startsWith("/")) {
+      setLocalVideo(fileUri(url));
+      setVideoError(null);
+      return;
+    }
+    let alive = true;
+    setLocalVideo(null);
+    setVideoError(null);
+    void downloadAuthedFile(url, `clip-${clip.id}.mp4`)
+      .then((uri) => {
+        if (alive) setLocalVideo(fileUri(uri));
+      })
+      .catch((err: unknown) => {
+        if (!alive) return;
+        setVideoError(err instanceof Error ? err.message : "Couldn’t download the clip.");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [clip?.id, clip?.videoUrl]);
 
   const videoSource = useMemo(() => {
-    if (!clip?.videoUrl) return null;
-    const url = clip.videoUrl;
+    if (!localVideo) return null;
+    const url = localVideo;
     // Local MP4 from video_b64 — play file bytes, never the base64 string as a URL.
     if (url.startsWith("file:") || url.startsWith("content:")) {
       const name = url.split("/").pop() || "clip.mp4";
@@ -96,7 +139,9 @@ export function EvidenceScreen() {
 <body><video controls autoplay playsinline preload="metadata" src="${src}"></video></body></html>`,
       baseUrl: undefined as string | undefined,
     };
-  }, [clip?.videoUrl]);
+  }, [localVideo]);
+
+  if (role === "passenger") return null;
 
   if (!alert) {
     return (
@@ -163,6 +208,10 @@ export function EvidenceScreen() {
             </AppText>
           ) : null}
 
+          {videoError ? <AppText variant="caption">{videoError}</AppText> : null}
+          {clip.videoUrl && !localVideo && !videoError ? (
+            <ScreenState kind="loading" title="Preparing clip" />
+          ) : null}
           {clip.videoUrl && videoSource ? (
             <>
               <Glass variant="card" radius={22}>
@@ -180,22 +229,10 @@ export function EvidenceScreen() {
                     allowsFullscreenVideo
                     allowFileAccess
                     allowUniversalAccessFromFileURLs
+                    mixedContentMode="always"
                   />
                 </View>
               </Glass>
-              {!clip.videoUrl.startsWith("file:") && !clip.videoUrl.startsWith("content:") ? (
-                <Pressable
-                  onPress={() => {
-                    void selectionFeedback();
-                    void Linking.openURL(clip.videoUrl!);
-                  }}
-                  hitSlop={8}
-                >
-                  <AppText variant="caption" style={{ color: colors.ink }}>
-                    Open MP4 in browser
-                  </AppText>
-                </Pressable>
-              ) : null}
             </>
           ) : (
             <AppText variant="caption">
@@ -213,9 +250,14 @@ export function EvidenceScreen() {
                   <Glass key={`${frame.at}-${frame.imageUrl}`} variant="card" radius={18}>
                     <View style={styles.thumb}>
                       <Image
-                        source={{ uri: bustMediaUrl(frame.imageUrl, frame.at) }}
+                        source={
+                          authedImageSource(bustMediaUrl(frame.imageUrl, frame.at)) ?? {
+                            uri: bustMediaUrl(frame.imageUrl, frame.at),
+                          }
+                        }
                         style={styles.image}
                         contentFit="cover"
+                        cachePolicy="none"
                       />
                       <AppText variant="caption" style={{ paddingHorizontal: 8, paddingVertical: 6 }}>
                         {clock(frame.at)}

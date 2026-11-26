@@ -5,6 +5,7 @@ import {
   normalizeAlerts,
   normalizeAnalysis,
   normalizeCabin,
+  normalizeGuardian,
   normalizeGuardianRecording,
   normalizeGuardianRecordings,
   normalizeGuardianSnapshot,
@@ -13,8 +14,12 @@ import {
   normalizeHistoryRides,
   normalizeLiveFrame,
   normalizeLocalVideoSample,
+  normalizeMe,
   normalizeNotices,
+  normalizeOccupants,
+  normalizePassengerLinks,
   normalizeRide,
+  normalizeSession,
   normalizeTalkCancel,
   normalizeTalkSession,
   normalizeVideoCancel,
@@ -24,11 +29,16 @@ import type {
   AlertClipDto,
   AlertStatusFilter,
   CabinDto,
+  ClaimDto,
   CreateGuardianRequest,
+  GuardianLinkPatch,
   GuardianRecordingDto,
   HealthDto,
   LocalVideoSampleDto,
+  MeDto,
+  OtpDto,
   RideDto,
+  SessionDto,
   ShareResponse,
   SosRequest,
   SosResponse,
@@ -39,6 +49,7 @@ import type {
 } from "@/services/api/types";
 import { writeMp4FromBase64 } from "@/services/media/decode";
 import type {
+  AccountRole,
   AlertClip,
   Guardian,
   GuardianNotice,
@@ -48,10 +59,12 @@ import type {
   LiveFrame,
   LocalVideoSample,
   MediaChannel,
+  PassengerLink,
   RideAnalysis,
   SafetyAlert,
   TalkCancelResult,
   TalkSession,
+  TripOccupant,
   VideoCancelResult,
   VideoSession,
 } from "@/types/domain";
@@ -74,8 +87,14 @@ async function resolveEmbeddedMp4(
 
 export type GuardianApi = {
   health(): Promise<HealthDto>;
+  requestOtp(phone: string, name: string, role: AccountRole): Promise<OtpDto>;
+  createSession(phone: string, code: string): Promise<SessionDto>;
+  getMe(): Promise<MeDto>;
   getRide(rideId: string, startedAt?: number | null): Promise<RideDto>;
+  /** Passenger trips she claimed, or a guardian's linked passengers' trips. */
   listHistory(deviceId?: string): Promise<HistoryRide[]>;
+  claimTrip(code: string): Promise<ClaimDto>;
+  listOccupants(tripId: string): Promise<TripOccupant[]>;
   listAlerts(
     rideId: string,
     status?: AlertStatusFilter,
@@ -100,18 +119,24 @@ export type GuardianApi = {
   /** Speak: phone mic → cabin. Separate from Watch. */
   startTalk(rideId: string): Promise<TalkSession>;
   cancelTalk(rideId: string): Promise<TalkCancelResult>;
-  startRecording(rideId: string, guardianId: string): Promise<GuardianRecording>;
+  startRecording(rideId: string): Promise<GuardianRecording>;
   cancelRecording(rideId: string, recordingId: string): Promise<GuardianRecording>;
-  listRecordings(rideId: string, guardianId?: string): Promise<GuardianRecording[]>;
-  createSnapshot(rideId: string, guardianId: string, channel: MediaChannel): Promise<GuardianSnapshot>;
-  listSnapshots(rideId: string, guardianId?: string): Promise<GuardianSnapshot[]>;
+  listRecordings(rideId: string, startedAt?: number | null): Promise<GuardianRecording[]>;
+  createSnapshot(rideId: string, channel: MediaChannel): Promise<GuardianSnapshot>;
+  listSnapshots(rideId: string, startedAt?: number | null): Promise<GuardianSnapshot[]>;
   getClip(rideId: string, clipId: string): Promise<AlertClip>;
-  listGuardians(rideId: string): Promise<Guardian[]>;
-  addGuardian(rideId: string, body: CreateGuardianRequest): Promise<{ id: string }>;
-  toggleSharing(rideId: string, guardianId: string): Promise<{ id: string; sharing: boolean }>;
+  /** Passenger's guardian links. Not scoped to a ride. */
+  listGuardians(_rideId?: string): Promise<Guardian[]>;
+  addGuardian(_rideId: string, body: CreateGuardianRequest): Promise<Guardian>;
+  patchGuardian(linkId: string, body: GuardianLinkPatch): Promise<Guardian>;
+  deleteGuardian(linkId: string): Promise<{ ok: boolean }>;
+  listPassengers(): Promise<PassengerLink[]>;
+  leavePassenger(linkId: string): Promise<{ ok: boolean }>;
+  /** @deprecated Ride-scoped sharing was removed. Patches `notify` on the person link. */
+  toggleSharing(rideId: string, guardianId: string, notify: boolean): Promise<Guardian>;
   shareTrip(rideId: string): Promise<ShareResponse>;
-  listNotices(rideId: string): Promise<GuardianNotice[]>;
-  registerPushToken(guardianId: string, token: string, rideId?: string): Promise<{ ok: boolean }>;
+  listNotices(rideId: string, startedAt?: number | null): Promise<GuardianNotice[]>;
+  registerPushToken(personId: string, token: string): Promise<{ ok: boolean }>;
 };
 
 function requireRide(ride: RideDto | null): RideDto {
@@ -119,10 +144,75 @@ function requireRide(ride: RideDto | null): RideDto {
   return ride;
 }
 
+function alertRows(raw: unknown, depth = 0): unknown[] | null {
+  if (depth > 3) return null;
+  if (Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== "object") return null;
+  const body = raw as Record<string, unknown>;
+  for (const key of ["alerts", "items", "data", "results", "events"]) {
+    const value = body[key];
+    if (Array.isArray(value)) return value;
+    if (value && typeof value === "object") {
+      const nested = alertRows(value, depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function epochMs(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value) || value <= 0) return null;
+  if (value < 1e12) return Math.round(value * 1000);
+  return Math.trunc(value);
+}
+
+async function readAlertList(
+  rideId: string,
+  status: AlertStatusFilter,
+  channel: MediaChannel | undefined,
+  startedAt: number | null | undefined,
+): Promise<SafetyAlert[]> {
+  const at = epochMs(startedAt);
+  const raw = await apiRequest<unknown>(`/v1/rides/${encodeURIComponent(rideId)}/alerts`, {
+    query: {
+      status,
+      channel,
+      ...(at != null ? { startedAt: at } : {}),
+    },
+  });
+  const rows = alertRows(raw);
+  if (!rows) throw new Error("Invalid alerts payload from the API.");
+  return normalizeAlerts(rows);
+}
+
 export function createGuardianApi(): GuardianApi {
   return {
     async health() {
       return apiRequest<HealthDto>("/health");
+    },
+
+    async requestOtp(phone, name, role) {
+      return apiRequest<OtpDto>("/v1/session/otp", {
+        method: "POST",
+        body: { phone, name, role },
+      });
+    },
+
+    async createSession(phone, code) {
+      const raw = await apiRequest<SessionDto>("/v1/session", {
+        method: "POST",
+        body: { phone, code },
+      });
+      const session = normalizeSession(raw);
+      if (!session) throw new Error("Invalid session payload from the API.");
+      return session;
+    },
+
+    async getMe() {
+      const raw = await apiRequest<MeDto>("/v1/me");
+      const me = normalizeMe(raw);
+      if (!me) throw new Error("Invalid profile payload from the API.");
+      return me;
     },
 
     async getRide(rideId, startedAt) {
@@ -135,27 +225,42 @@ export function createGuardianApi(): GuardianApi {
       return requireRide(normalizeRide(raw));
     },
 
-    async listHistory(deviceId) {
-      const raw = await apiRequest<{ rides?: unknown }>("/v1/history", {
-        query: deviceId ? { deviceId } : undefined,
+    async listHistory() {
+      const raw = await apiRequest<{ trips?: unknown }>("/v1/me/trips");
+      const trips = Array.isArray(raw) ? raw : raw?.trips;
+      return normalizeHistoryRides(trips);
+    },
+
+    async claimTrip(code) {
+      const raw = await apiRequest<ClaimDto>("/v1/trips/claim", {
+        method: "POST",
+        body: { code: code.trim() },
       });
-      return normalizeHistoryRides(raw?.rides);
+      const tripId = typeof raw.tripId === "string" ? raw.tripId : "";
+      const rideId = typeof raw.rideId === "string" ? raw.rideId : "";
+      if (!tripId || !rideId) throw new Error("Invalid claim payload from the API.");
+      return {
+        ok: raw.ok !== false,
+        tripId,
+        rideId,
+        startedAt: typeof raw.startedAt === "number" ? raw.startedAt : Date.now(),
+        occupant: raw.occupant,
+      };
+    },
+
+    async listOccupants(tripId) {
+      const raw = await apiRequest<unknown>(`/v1/trips/${encodeURIComponent(tripId)}/occupants`);
+      return normalizeOccupants(raw);
     },
 
     async listAlerts(rideId, status = "all", channel, startedAt) {
-      const raw = await apiRequest<{ alerts?: unknown }>(
-        `/v1/rides/${encodeURIComponent(rideId)}/alerts`,
-        {
-          query: {
-            status,
-            channel,
-            ...(startedAt != null && Number.isFinite(startedAt)
-              ? { startedAt: Math.trunc(startedAt) }
-              : {}),
-          },
-        },
-      );
-      return normalizeAlerts(raw?.alerts);
+      try {
+        const listed = await readAlertList(rideId, status, channel, startedAt);
+        if (listed.length > 0 || startedAt == null) return listed;
+      } catch (error) {
+        if (startedAt == null) throw error;
+      }
+      return readAlertList(rideId, status, channel, null);
     },
 
     async acknowledgeAlert(alertId) {
@@ -220,7 +325,7 @@ export function createGuardianApi(): GuardianApi {
       const raw = await apiRequest(`/v1/rides/${encodeURIComponent(rideId)}/analysis`, {
         query: channel ? { channel } : undefined,
       });
-      const analysis = normalizeAnalysis(raw as never);
+      const analysis = normalizeAnalysis(raw as never, channel);
       if (!analysis) throw new Error("Invalid analysis payload from the API.");
       return analysis;
     },
@@ -229,7 +334,7 @@ export function createGuardianApi(): GuardianApi {
       const raw = await apiRequest(`/v1/rides/${encodeURIComponent(rideId)}/frames/live`, {
         query: { channel },
       });
-      const frame = normalizeLiveFrame(raw as never);
+      const frame = normalizeLiveFrame(raw as never, channel);
       if (!frame) throw new Error("Invalid live frame payload from the API.");
       return frame;
     },
@@ -282,13 +387,10 @@ export function createGuardianApi(): GuardianApi {
       return result;
     },
 
-    async startRecording(rideId, guardianId) {
+    async startRecording(rideId) {
       const raw = await apiRequest<GuardianRecordingDto>(
         `/v1/rides/${encodeURIComponent(rideId)}/recordings`,
-        {
-          method: "POST",
-          body: { action: "start", guardianId },
-        },
+        { method: "POST" },
       );
       const recording = normalizeGuardianRecording(raw);
       if (!recording) throw new Error("Invalid recording payload from the API.");
@@ -307,10 +409,15 @@ export function createGuardianApi(): GuardianApi {
       return { ...recording, videoUrl };
     },
 
-    async listRecordings(rideId, guardianId) {
+    async listRecordings(rideId, startedAt) {
       const raw = await apiRequest<{ recordings?: unknown }>(
         `/v1/rides/${encodeURIComponent(rideId)}/recordings`,
-        { query: guardianId ? { guardianId } : undefined },
+        {
+          query:
+            startedAt != null && Number.isFinite(startedAt)
+              ? { startedAt: Math.trunc(startedAt) }
+              : undefined,
+        },
       );
       const list = Array.isArray(raw) ? raw : (raw as { recordings?: unknown })?.recordings ?? raw;
       const normalized = normalizeGuardianRecordings(list);
@@ -333,20 +440,25 @@ export function createGuardianApi(): GuardianApi {
       );
     },
 
-    async createSnapshot(rideId, guardianId, channel) {
+    async createSnapshot(rideId, channel) {
       const raw = await apiRequest(`/v1/rides/${encodeURIComponent(rideId)}/snapshots`, {
         method: "POST",
-        body: { guardianId, channel },
+        body: { channel },
       });
       const snap = normalizeGuardianSnapshot(raw as never);
       if (!snap) throw new Error("Invalid snapshot payload from the API.");
       return snap;
     },
 
-    async listSnapshots(rideId, guardianId) {
+    async listSnapshots(rideId, startedAt) {
       const raw = await apiRequest<{ snapshots?: unknown }>(
         `/v1/rides/${encodeURIComponent(rideId)}/snapshots`,
-        { query: guardianId ? { guardianId } : undefined },
+        {
+          query:
+            startedAt != null && Number.isFinite(startedAt)
+              ? { startedAt: Math.trunc(startedAt) }
+              : undefined,
+        },
       );
       return normalizeGuardianSnapshots(
         Array.isArray(raw) ? raw : (raw as { snapshots?: unknown })?.snapshots ?? raw,
@@ -354,34 +466,75 @@ export function createGuardianApi(): GuardianApi {
     },
 
     async getClip(rideId, clipId) {
-      const raw = await apiRequest<AlertClipDto>(
+      const payload = await apiRequest<AlertClipDto & { clip?: AlertClipDto }>(
         `/v1/rides/${encodeURIComponent(rideId)}/clips/${encodeURIComponent(clipId)}`,
       );
+      const raw =
+        payload && typeof payload === "object" && payload.clip && typeof payload.clip === "object"
+          ? payload.clip
+          : payload;
       const clip = normalizeAlertClip(raw);
       if (!clip) throw new Error("Invalid clip payload from the API.");
-      const videoUrl = await resolveEmbeddedMp4(clip.videoUrl, raw.video_b64, `${clip.id}.mp4`);
+      const body = raw as AlertClipDto & { videoB64?: string };
+      const embedded = (typeof body.video_b64 === "string" && body.video_b64) || body.videoB64 || "";
+      const videoUrl = await resolveEmbeddedMp4(clip.videoUrl, embedded, `${clip.id}.mp4`);
       return { ...clip, videoUrl };
     },
 
-    async listGuardians(rideId) {
-      const raw = await apiRequest<{ guardians?: unknown }>(
-        `/v1/rides/${encodeURIComponent(rideId)}/guardians`,
-      );
-      return normalizeGuardians(raw?.guardians);
+    async listGuardians() {
+      const raw = await apiRequest<{ guardians?: unknown }>("/v1/me/guardians");
+      const list = Array.isArray(raw) ? raw : raw?.guardians;
+      return normalizeGuardians(list);
     },
 
-    async addGuardian(rideId, body) {
-      return apiRequest<{ id: string }>(`/v1/rides/${encodeURIComponent(rideId)}/guardians`, {
+    async addGuardian(_rideId, body) {
+      const phone = body.phone?.trim() ?? "";
+      if (!phone) throw new Error("Phone is required.");
+      const raw = await apiRequest(`/v1/me/guardians`, {
         method: "POST",
+        body: {
+          phone,
+          name: body.name?.trim() ?? "",
+          relationship: body.relationship?.trim() ?? "",
+          notify: body.notify ?? body.sharing ?? true,
+          watch: body.watch ?? true,
+          talk: body.talk ?? true,
+        },
+      });
+      const link = normalizeGuardian(raw as never);
+      if (!link) throw new Error("Invalid guardian payload from the API.");
+      return link;
+    },
+
+    async patchGuardian(linkId, body) {
+      const raw = await apiRequest(`/v1/me/guardians/${encodeURIComponent(linkId)}`, {
+        method: "PATCH",
         body,
+      });
+      const link = normalizeGuardian(raw as never);
+      if (!link) throw new Error("Invalid guardian payload from the API.");
+      return link;
+    },
+
+    async deleteGuardian(linkId) {
+      return apiRequest<{ ok: boolean }>(`/v1/me/guardians/${encodeURIComponent(linkId)}`, {
+        method: "DELETE",
       });
     },
 
-    async toggleSharing(rideId, guardianId) {
-      return apiRequest<{ id: string; sharing: boolean }>(
-        `/v1/rides/${encodeURIComponent(rideId)}/guardians/${encodeURIComponent(guardianId)}/sharing`,
-        { method: "POST" },
-      );
+    async listPassengers() {
+      const raw = await apiRequest<{ passengers?: unknown }>("/v1/me/passengers");
+      return normalizePassengerLinks(raw);
+    },
+
+    async leavePassenger(linkId) {
+      return apiRequest<{ ok: boolean }>(`/v1/me/passengers/${encodeURIComponent(linkId)}`, {
+        method: "DELETE",
+      });
+    },
+
+    async toggleSharing(_rideId, guardianId, notify) {
+      return this.patchGuardian(guardianId, { notify });
     },
 
     async shareTrip(rideId) {
@@ -390,24 +543,24 @@ export function createGuardianApi(): GuardianApi {
       });
     },
 
-    async listNotices(rideId) {
+    async listNotices(rideId, startedAt) {
       const raw = await apiRequest<{ notices?: unknown }>(
         `/v1/rides/${encodeURIComponent(rideId)}/notices`,
+        {
+          query:
+            startedAt != null && Number.isFinite(startedAt)
+              ? { startedAt: Math.trunc(startedAt) }
+              : undefined,
+        },
       );
       return normalizeNotices(raw?.notices);
     },
 
-    async registerPushToken(guardianId, token, rideId) {
-      return apiRequest<{ ok: boolean }>(
-        `/v1/devices/${encodeURIComponent(guardianId)}/push-token`,
-        {
-          method: "POST",
-          body: {
-            token,
-            ...(rideId ? { ride_id: rideId } : {}),
-          },
-        },
-      );
+    async registerPushToken(personId, token) {
+      return apiRequest<{ ok: boolean }>(`/v1/devices/${encodeURIComponent(personId)}/push-token`, {
+        method: "POST",
+        body: { token },
+      });
     },
   };
 }

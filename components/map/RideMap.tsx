@@ -78,6 +78,8 @@ function NativeRideMap({
       toolbarEnabled={false}
       rotateEnabled={false}
       pitchEnabled={false}
+      zoomEnabled
+      scrollEnabled
       moveOnMarkerPress={false}
       onPanDrag={onPan}
     >

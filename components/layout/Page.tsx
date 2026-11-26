@@ -7,7 +7,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useDockOffset } from "@/components/layout/DockTabBar";
 import { AppText } from "@/components/ui/AppText";
-import { Glass } from "@/components/ui/Glass";
 import { ScreenGradient } from "@/components/ui/ScreenGradient";
 import { useReduceMotion } from "@/hooks/useReduceMotion";
 import { useTheme } from "@/providers/ThemeProvider";
@@ -20,6 +19,8 @@ type Props = {
   action?: ReactNode;
   refreshing?: boolean;
   onRefresh?: () => void;
+  /** Turn off while a map inside the page is being pinched. */
+  scrollEnabled?: boolean;
 };
 
 export function Page({
@@ -30,6 +31,7 @@ export function Page({
   action,
   refreshing = false,
   onRefresh,
+  scrollEnabled = true,
 }: Props) {
   const insets = useSafeAreaInsets();
   const dock = useDockOffset();
@@ -42,10 +44,11 @@ export function Page({
           flex: 1,
         },
         header: {
-          paddingHorizontal: 20,
-          paddingBottom: 14,
+          paddingHorizontal: 16,
+          paddingBottom: back ? 8 : 18,
+          minHeight: back ? 44 : undefined,
           flexDirection: "row",
-          alignItems: "flex-end",
+          alignItems: back ? "center" : "flex-end",
           justifyContent: "space-between",
           gap: 12,
         },
@@ -67,7 +70,7 @@ export function Page({
           justifyContent: "center",
         },
       }),
-    [],
+    [back],
   );
 
   return (
@@ -75,18 +78,17 @@ export function Page({
       <View style={styles.header}>
         <View style={styles.headerText}>
           {back ? (
-            <Glass variant="pill" radius={22}>
-              <Pressable
-                accessibilityLabel="Go back"
-                onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
-                style={styles.backHit}
-              >
-                <ChevronLeft size={18} color={colors.ink} strokeWidth={1.85} />
-              </Pressable>
-            </Glass>
+            <Pressable
+              accessibilityLabel="Go back"
+              onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
+              style={styles.backHit}
+              hitSlop={8}
+            >
+              <ChevronLeft size={22} color={colors.ink} strokeWidth={2} />
+            </Pressable>
           ) : null}
           <View style={styles.flex}>
-            <AppText variant="title" numberOfLines={1}>
+            <AppText variant={back ? "strong" : "display"} numberOfLines={1}>
               {title}
             </AppText>
             {subtitle ? (
@@ -103,10 +105,12 @@ export function Page({
         style={{ flex: 1 }}
       >
         <ScrollView
+          scrollEnabled={scrollEnabled}
+          nestedScrollEnabled
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{
             paddingBottom: back ? insets.bottom + 32 : dock + 18,
-            paddingHorizontal: 20,
+            paddingHorizontal: 16,
           }}
           showsVerticalScrollIndicator={false}
           refreshControl={

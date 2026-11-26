@@ -62,14 +62,27 @@ export function readingTone(side: AnalysisSide | null | undefined): ReadingTone 
   return "plain";
 }
 
+function isReading(text: string): boolean {
+  const value = text.trim();
+  if (!value || value.toLowerCase() === "short") return false;
+  if (/^[a-z0-9]+([._-][a-z0-9]+)+$/i.test(value)) return false;
+  return value.includes(" ") || value.length > 3;
+}
+
 export function cameraReading(side: AnalysisSide | null | undefined): string | null {
   if (!side) return null;
-  const description = side.description?.trim();
-  if (description) return description;
-  const scene = side.scene?.trim();
-  if (scene && scene.toLowerCase() !== "short") return scene;
-  const hazards = side.hazards.filter(Boolean);
+  const description = side.description?.trim() ?? "";
+  const scene = side.scene?.trim() ?? "";
+  if (description.includes(" ") && description.toLowerCase() !== "short") return description;
+  if (scene.includes(" ") && scene.toLowerCase() !== "short") return scene;
+  if (isReading(description)) return description;
+  if (isReading(scene)) return scene;
+  const hazards = side.hazards.map((item) => item.trim()).filter((item) => isReading(item));
   if (hazards.length) return hazards.join(", ");
+  const noted = Object.values(side.observations ?? {})
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .filter((value) => value.includes(" ") && value.toLowerCase() !== "short");
+  if (noted.length) return noted.slice(0, 2).join(" · ");
   return null;
 }
 

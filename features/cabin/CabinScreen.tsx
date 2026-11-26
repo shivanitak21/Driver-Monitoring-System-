@@ -8,7 +8,8 @@ import { CabinMediaBar } from "@/components/media/CabinMediaBar";
 import { SeatOccupancyGrid } from "@/components/safety/SeatOccupancyGrid";
 import { ApiStatusBanner } from "@/components/system/ApiStatusBanner";
 import { StatusChip } from "@/components/system/StatusChip";
-import { Button, IconButton } from "@/components/ui/Button";
+import { AppText } from "@/components/ui/AppText";
+import { IconButton } from "@/components/ui/Button";
 import { Settings } from "@/components/ui/icons";
 import { ScreenState } from "@/components/ui/ScreenState";
 import { driverStateLabel } from "@/constants/liveMap";
@@ -16,6 +17,7 @@ import { useLiveApiRefresh } from "@/hooks/useLiveApiRefresh";
 import { useTheme } from "@/providers/ThemeProvider";
 import { services } from "@/services/createServices";
 import { useRideStore } from "@/stores/useRideStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 
 type Phase = "idle" | "loading" | "live" | "error";
 
@@ -40,7 +42,9 @@ export function CabinScreen() {
   const refreshRecordings = useRideStore((state) => state.refreshRecordings);
   const refreshSnapshots = useRideStore((state) => state.refreshSnapshots);
   const refreshAll = useRideStore((state) => state.refreshAll);
-  const askSos = useRideStore((state) => state.askSos);
+  const rideStatus = useRideStore((state) => state.rideStatus);
+  const role = useSessionStore((state) => state.session?.role);
+  const guardianMedia = !liveMode || role === "guardian";
   const { colors } = useTheme();
   const [phase, setPhase] = useState<Phase>("idle");
   const [note, setNote] = useState("");
@@ -50,13 +54,13 @@ export function CabinScreen() {
     () =>
       Promise.all([
         refreshCabin(),
-        refreshFrames(),
+        guardianMedia ? refreshFrames() : Promise.resolve(),
         refreshAnalysis(),
         refreshGuardians().catch(() => undefined),
-        refreshRecordings().catch(() => undefined),
-        refreshSnapshots().catch(() => undefined),
+        guardianMedia ? refreshRecordings().catch(() => undefined) : Promise.resolve(),
+        guardianMedia ? refreshSnapshots().catch(() => undefined) : Promise.resolve(),
       ]),
-    [refreshAnalysis, refreshCabin, refreshFrames, refreshGuardians, refreshRecordings, refreshSnapshots],
+    [guardianMedia, refreshAnalysis, refreshCabin, refreshFrames, refreshGuardians, refreshRecordings, refreshSnapshots],
   );
 
   useEffect(() => {
@@ -93,18 +97,21 @@ export function CabinScreen() {
   useEffect(() => {
     if (!liveMode || !consent || phase !== "live") return;
     const id = setInterval(() => {
-      void Promise.all([refreshFrames(), refreshAnalysis().catch(() => undefined)]).then(() => {
+      void Promise.all([
+        guardianMedia ? refreshFrames() : Promise.resolve(),
+        refreshAnalysis().catch(() => undefined),
+      ]).then(() => {
         setFrameTick(Date.now());
       });
     }, 4000);
     return () => clearInterval(id);
-  }, [consent, liveMode, phase, refreshAnalysis, refreshFrames]);
+  }, [consent, guardianMedia, liveMode, phase, refreshAnalysis, refreshFrames]);
 
   const attentive = driverState === "attentive";
   const styles = useMemo(
     () =>
       StyleSheet.create({
-        stack: { gap: 18 },
+        stack: { gap: 28 },
         chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
       }),
     [],
@@ -114,10 +121,16 @@ export function CabinScreen() {
     void refreshLive();
   };
 
+  useEffect(() => {
+    if (role === "passenger") router.replace("/");
+  }, [role]);
+
+  if (role === "passenger") return null;
+
   return (
     <Page
-      title="Cabin"
-      subtitle="Cameras · occupancy · media"
+      title="Live monitor"
+      subtitle="The ride you’re watching"
       refreshing={refreshing}
       onRefresh={liveMode ? onRefresh : undefined}
       action={
@@ -157,11 +170,8 @@ export function CabinScreen() {
 
       {consent && phase === "live" ? (
         <View style={styles.stack}>
-          {liveMode ? (
-            <CabinMediaBar reloadToken={frameTick} />
-          ) : (
-            <ScreenState kind="empty" title="Cabin offline" />
-          )}
+          {liveMode && guardianMedia ? <CabinMediaBar reloadToken={frameTick} /> : null}
+          {liveMode ? null : <ScreenState kind="empty" title="Cabin offline" />}
 
           <View style={styles.chips}>
             <StatusChip label={driverStateLabel(driverState)} tone={attentive ? "ok" : "danger"} />
@@ -174,9 +184,11 @@ export function CabinScreen() {
             <StatusChip label={publisherOnline ? "Cameras on" : "Cameras off"} tone={publisherOnline ? "ok" : "warn"} />
           </View>
 
-          <CabinLibrary recordings={recordings} snapshots={snapshots} />
+          {guardianMedia ? <CabinLibrary recordings={recordings} snapshots={snapshots} /> : null}
           <SeatOccupancyGrid seats={seats} awaitingWhenEmpty={liveMode} />
-          <Button label="Raise SOS" tone="danger" onPress={askSos} />
+          {rideStatus === "ended" ? (
+            <AppText variant="caption">This journey is over. You can still open alerts and clips.</AppText>
+          ) : null}
         </View>
       ) : null}
     </Page>

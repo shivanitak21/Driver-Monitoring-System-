@@ -31,10 +31,10 @@ export function ScreenState({ kind, title, body, actionLabel, onAction }: Props)
     () =>
       StyleSheet.create({
         wrap: {
-          alignItems: "flex-start",
-          paddingVertical: 32,
-          paddingHorizontal: 4,
-          gap: 10,
+          alignItems: "center",
+          paddingVertical: 36,
+          paddingHorizontal: 12,
+          gap: 8,
         },
         mark: {
           width: 28,
@@ -43,7 +43,8 @@ export function ScreenState({ kind, title, body, actionLabel, onAction }: Props)
           marginBottom: 4,
         },
         body: {
-          maxWidth: 320,
+          maxWidth: 280,
+          textAlign: "center",
         },
         action: {
           marginTop: 14,
@@ -70,7 +71,7 @@ export function ScreenState({ kind, title, body, actionLabel, onAction }: Props)
       testID={`state-${kind}`}
     >
       <View style={[styles.mark, { backgroundColor: mark }]} />
-      <AppText variant="title" style={{ fontSize: 24 }}>
+      <AppText variant="title" style={{ fontSize: 22, textAlign: "center" }}>
         {title}
       </AppText>
       {body ? (

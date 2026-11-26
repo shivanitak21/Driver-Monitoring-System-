@@ -32,7 +32,7 @@ export function KeyedRideMap({
   const { scheme, colors } = useTheme();
   const reduceMotion = useReduceMotion();
   const token = apiKey.trim();
-  const regionKey = `${position.latitude.toFixed(1)},${position.longitude.toFixed(1)}-${scheme}-${token ? "mb" : "esri"}-leaflet-v1`;
+  const regionKey = `${position.latitude.toFixed(1)},${position.longitude.toFixed(1)}-${scheme}-${token ? "mb" : "esri"}-leaflet-v2`;
   const mapOrigin = origin ?? position;
   const mapDestination = destination ?? position;
 
@@ -113,6 +113,8 @@ export function KeyedRideMap({
         showsVerticalScrollIndicator={false}
         bounces={false}
         overScrollMode="never"
+        nestedScrollEnabled
+        scalesPageToFit={false}
         androidLayerType="hardware"
         onLoadEnd={push}
         onError={() => setBroken(true)}

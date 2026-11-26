@@ -6,6 +6,7 @@ import Animated, { ZoomIn } from "react-native-reanimated";
 
 import { AppText } from "@/components/ui/AppText";
 import { clock } from "@/constants/format";
+import { authedImageSource } from "@/services/api/media";
 import { useTheme } from "@/providers/ThemeProvider";
 import type { GuardianRecording, GuardianSnapshot } from "@/types/domain";
 
@@ -115,7 +116,12 @@ export function CabinLibrary({ recordings, snapshots }: Props) {
                   accessibilityRole="button"
                   accessibilityLabel={`Open ${snap.channel} snap`}
                 >
-                  <Image source={{ uri: snap.imageUrl }} style={styles.thumb} contentFit="cover" />
+                  <Image
+                    source={authedImageSource(snap.imageUrl) ?? { uri: snap.imageUrl }}
+                    style={styles.thumb}
+                    contentFit="cover"
+                    cachePolicy="none"
+                  />
                   <AppText variant="caption" numberOfLines={1}>
                     {snap.channel === "cms" ? "Cabin" : "Driver"} · {clock(snap.at)}
                   </AppText>

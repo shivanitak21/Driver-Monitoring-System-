@@ -9,14 +9,20 @@ type Tone = "ok" | "warn" | "danger" | "muted";
 export function StatusChip({ label, tone = "muted" }: { label: string; tone?: Tone }) {
   const { colors } = useTheme();
   const color =
-    tone === "danger" ? colors.danger : tone === "ok" ? colors.ink : colors.inkMuted;
+    tone === "danger"
+      ? colors.danger
+      : tone === "ok"
+        ? colors.lime
+        : tone === "warn"
+          ? colors.amber
+          : colors.inkMuted;
   const background =
     tone === "danger"
       ? "rgba(255,59,48,0.12)"
       : tone === "ok"
-        ? colors.bgSoft
+        ? colors.limeSoft
         : tone === "warn"
-          ? colors.bgSoft
+          ? colors.amberSoft
           : colors.bgRaised;
 
   return (

@@ -9,7 +9,7 @@ export type ApiEndpoints = {
   defaultDeviceId: string;
 };
 
-const DEMO_TELEMETRY_URL = "http://51.81.81.118:8000";
+const DEMO_TELEMETRY_URL = "https://vps-44ded5f7.vps.ovh.us";
 
 export function readEndpoints(): ApiEndpoints {
   const extra = (Constants.expoConfig?.extra ?? {}) as Partial<ApiEndpoints>;

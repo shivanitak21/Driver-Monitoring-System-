@@ -1,73 +1,128 @@
-# Guardian app API
+# Guardian app — one integration guide
 
-Contract for the phone app. The app talks only to this HTTP API and, for live video, to the LiveKit URL returned by this API. Do not connect the app to MQTT, the Jetson, or port `7880` with a secret of your own.
+Share **this file** with the Expo team. The phone talks only to this HTTP API (and to the LiveKit URL the API returns). It does not connect to MQTT, the Jetson, or LiveKit with its own secret.
 
-Interactive list of the same routes: `GET {BASE}/docs`
+Try routes: `{BASE}/docs`. Health: `{BASE}/health`.
+
+---
 
 ## Setup
 
 ```bash
-EXPO_PUBLIC_TELEMETRY_URL=http://YOUR_VPS_IP:8000
+EXPO_PUBLIC_TELEMETRY_URL=http://<VPS_IP>:8001
 EXPO_PUBLIC_MQTT_URL=
 ```
 
-No trailing slash on the base URL. Leave `EXPO_PUBLIC_MQTT_URL` empty.
+That is the whole `.env`. No trailing slash. Leave MQTT empty. Do not put `ride-1842`, a device id, `MEDIA_DEVICE_KEY`, MQTT passwords, MSG91 keys, `LIVEKIT_API_SECRET`, `GUARDIAN_API_KEY`, or `GUARDIAN_SESSION_SECRET` in the app.
 
-| Value | Current production |
+| Stack | App base | Notes |
+|---|---|---|
+| **DEV (Android now)** | `http://<VPS_IP>:8001` | OTP JSON includes `code` until MSG91 is set. Jetson MQTT is `:1884` (not for the app). |
+| Backup | `http://<VPS_IP>:8000` | Do not point a new build here. |
+| Local desk | `http://127.0.0.1:8000` | |
+
+Every `/v1` call except the two sign-in calls needs `Authorization: Bearer <token>`. There is no "auth off" mode. Live socket: `?token=` same JWT.
+
+Times `at`, `startedAt`, `endedAt`, `expiresAt`, `linkedAt`, `createdAt` are Unix **milliseconds**. `updatedAt` is ISO-8601.
+
+Errors: `{ "detail": "…" }`.
+
+| Code | Meaning |
 |---|---|
-| Base URL | `http://YOUR_VPS_IP:8000` |
-| Ride id | `ride-1842` |
-| Device id | `orin-nano-01` |
-
-There is no auth header. CORS allows any origin. Unknown rides return `404` with `{ "detail": "ride not found" }`. Sharing off returns `403` with `{ "detail": "sharing is off" }` on video, frames, clips, recordings, and snaps.
-
-Times named `at`, `startedAt`, `endedAt`, `expiresAt`, and `lastNotifiedAt` are Unix epoch **milliseconds**. `updatedAt` is an ISO-8601 string.
-
-Do not put these in the app: `MEDIA_DEVICE_KEY`, `LIVEKIT_API_SECRET`, MQTT password, EMQX dashboard password.
-
-Share this file. The new calls are Speak (`POST /video/talk`), guardian recordings and snaps (lists filtered by `guardianId`), alerts for one trip (`GET /alerts?startedAt=`), and push after `POST /push-token`. Alert clip id is still `alerts[].clipId`. Live video is `GET /video`, then two LiveKit tracks: `driver` and `cabin`.
-
-How the phone decodes media (JPEG stills, LiveKit tracks, MP4 clips): [`GUARDIAN_ANDROID_DECODE.md`](./GUARDIAN_ANDROID_DECODE.md).
+| `400` | Bad phone, missing role, or bad field. Show `detail`. |
+| `401` | Session missing or ended. Go to Sign in. |
+| `403` | Not on this trip, wrong role for this action (`only a guardian can do this`), or the cabin has not accepted. |
+| `404` | Not found, or the cabin code is not an open trip. |
+| `409` | This phone number is already registered with the other role. |
+| `410` | This trip has ended. Keep history, alerts, clips. |
+| `422` | Body failed validation. |
 
 ---
 
-## What the app calls
+## Roles
 
-| Screen | Call |
-|---|---|
-| Trip home | `GET /v1/rides/{rideId}` once, then WebSocket `/v1/rides/{rideId}/live` |
-| Device online | `ride.deviceState` and `ride.publisherOnline` from the ride or the `status` socket event |
-| Map | `POST /v1/rides/{rideId}/telemetry` |
-| Alerts | `GET /v1/rides/{rideId}/alerts`, then socket `alert` / `sos`. Ack with `POST /v1/alerts/{alertId}/ack`. A past trip uses `?startedAt=` |
-| Speak | `POST /v1/rides/{rideId}/video/talk` publishes the phone mic as `guardian-mic`. `POST .../video/talk/cancel` stops it |
-| VLM text | `GET /v1/rides/{rideId}/analysis?channel=dms` or `cms`, then socket `analysis` |
-| Live still | `GET /v1/rides/{rideId}/frames/live?channel=dms` or `cms`, then load `url` |
-| Live video | `GET /v1/rides/{rideId}/video` starts it. `POST /v1/rides/{rideId}/video/cancel` stops it |
-| Past trips | `GET /v1/history?deviceId=orin-nano-01`. Several rows share `id: ride-1842`. Switch trips with `startedAt`. |
-| Past trip map | `GET /v1/rides/ride-1842?startedAt={startedAt}` and draw `route` |
-| Alert clip | `alerts[].clipId` from `GET /v1/rides/{rideId}/alerts`, then `GET /v1/rides/{rideId}/clips/{clipId}` |
-| Record | `POST /v1/rides/{rideId}/recordings` with `{"action":"start","guardianId":"..."}`. Stop with `POST .../recordings/{id}/cancel`. List with `GET .../recordings?guardianId=` |
-| Snap | `POST /v1/rides/{rideId}/snapshots`. List with `GET .../snapshots?guardianId=` |
-| SOS | `POST /v1/rides/{rideId}/sos` |
-| Cabin seats | `GET /v1/rides/{rideId}/cabin` |
-| Guardians | list, `POST` to add, `POST .../sharing` to toggle |
-| Share link | `POST /v1/rides/{rideId}/share` |
-| Notices | `GET /v1/rides/{rideId}/notices` |
-| Push token | `POST /v1/devices/{guardianId}/push-token` |
+One phone number is one account with **one fixed role**, chosen on first sign-in.
 
-There is no `PATCH` or `DELETE` for guardians, rides, or alerts.
+| Role | Can | Cannot |
+|---|---|---|
+| **Passenger** | Scan the cabin QR and join an open trip. See only trips she joined. Add, edit, remove her guardians by phone number. SOS. Send phone GPS. Share the trip link. See alerts and clips of her trips. | See live cabin photo/video, talk, record, snap, ack alerts. |
+| **Guardian** | See trips of passengers who added her number (from the day they added it). Alerts, ack, clips, live photo, live video and talk (after cabin Accept and if the passenger allowed it), record, snap, SOS. Leave a passenger. | Scan or claim any trip. Send trip GPS. See any other trip on the same car. |
+
+Nobody sees a trip just because it is on a car. There is no "family car" list any more.
+
+**Linking by phone number.** The passenger adds `+91 98450 11008`. If that number is already a guardian, the link is `linked` at once. If not, it stays `pending`, and turns `linked` automatically the first time that number signs in as a guardian with OTP. No accept button.
 
 ---
 
-## Ride
+## Identifiers
 
-`GET /v1/rides/{rideId}`
+| Id | What it is | Where the phone gets it |
+|---|---|---|
+| `personId` | Signed-in human. | `POST /v1/session` |
+| `role` | `passenger` or `guardian`. Fixed. | `POST /v1/session`, `GET /v1/me` |
+| `tripId` | One journey (`trip-…`). Open this. | `GET /v1/me/trips`, claim, push `tripId`, `vms://trip/{tripId}` |
+| `rideId` | The car's channel. Use for sockets and ride POSTs. | `trips[].rideId` |
+| `deviceId` | One Jetson. Not a login. | Ride payload only |
+
+`GET /v1/rides/{id}` accepts **either** `rideId` or `tripId`. Prefer `tripId`. With a `rideId` the server picks the open trip if you are on it, else your newest trip on that car. Do not hardcode `ride-1842`.
+
+---
+
+## App flow
+
+```
+Role picker → phone + name → OTP → session { token, role }
+  passenger → Home: Scan cab QR · My trips · My guardians
+  guardian  → Home: My passengers' trips · My passengers
+```
+
+1. `POST /v1/session/otp` `{ "phone", "name", "role" }`. Role is required for a new number.
+2. Until MSG91 is set, **`code` is in the JSON** — show or auto-fill. After SMS, `code` is omitted.
+3. `POST /v1/session` `{ "phone", "code" }` → store `token` and `role`. `409` means this number already has the other role: show "This number is registered as a {role}".
+4. Route on `role`. Never show the scan button to a guardian.
+5. Home is **`GET /v1/me/trips`**. `GET /v1/me` also has `currentTrip` (first active, else newest, else `null`).
+6. Open a row with `GET /v1/rides/{trip.id}`. Use that trip's `rideId` for sockets and ride POSTs.
+7. Push / deep link: open `data.tripId`. `410` → "this trip has ended"; clips still work.
+
+### Screen → API
+
+| Screen | Role | Call |
+|---|---|---|
+| Sign in | both | `POST /v1/session/otp` then `POST /v1/session` |
+| Who am I | both | `GET /v1/me` |
+| Home / history | both | `GET /v1/me/trips` |
+| I'm in this cab | passenger | `POST /v1/trips/claim` `{ "code" }` |
+| My guardians | passenger | `GET` / `POST /v1/me/guardians`, `PATCH` / `DELETE /v1/me/guardians/{id}` |
+| My passengers | guardian | `GET /v1/me/passengers`, `DELETE /v1/me/passengers/{id}` |
+| Open a trip | both | `GET /v1/rides/{tripId}` then WS `/v1/rides/{rideId}/live?token=` |
+| Map (phone GPS) | passenger | `POST /v1/rides/{rideId}/telemetry` |
+| Alerts | both | `GET /v1/rides/{rideId}/alerts?startedAt=` then socket `alert` / `sos` |
+| Ack alert | guardian | `POST /v1/alerts/{alertId}/ack` |
+| SOS | both | `POST /v1/rides/{rideId}/sos` |
+| Cabin seats | both | `GET /v1/rides/{rideId}/cabin` |
+| VLM text | both | `GET /v1/rides/{rideId}/analysis?channel=dms\|cms`, socket `analysis` |
+| Live still | guardian | `GET /v1/rides/{rideId}/frames/live?channel=dms\|cms` |
+| Live video | guardian | `GET /v1/rides/{rideId}/video`. Stop `POST …/video/cancel` |
+| Speak | guardian | `POST /v1/rides/{rideId}/video/talk` then `…/talk/cancel` |
+| Alert clip | both | `alerts[].clipId` → `GET /v1/rides/{rideId}/clips/{clipId}` |
+| Record / snap | guardian | `POST /v1/rides/{rideId}/recordings`, `POST /v1/rides/{rideId}/snapshots` |
+| Share | passenger | `POST /v1/rides/{rideId}/share` → `vms://trip/{tripId}` |
+| Push token | both | `POST /v1/devices/{personId}/push-token` |
+
+Removed: `/v1/me/watching`, `/v1/me/watchers`, `/v1/watchers/{id}/accept`, `/v1/rides/{rideId}/guardians` (and `…/sharing`, `…/capabilities`), `/v1/rides/{rideId}/places`, `POST /v1/trips/{tripId}/occupants`, the `guardianId` query/body fields on video, talk, recordings and snapshots (the token is who you are).
+
+---
+
+## Types
+
+### Ride (`GET /v1/rides/{id}`)
 
 ```json
 {
-  "id": "ride-1842",
-  "deviceId": "orin-nano-01",
-  "passenger": "Meera Shah",
+  "id": "ride-cab-b",
+  "tripId": "trip-meera-b",
+  "deviceId": "orin-bus-02",
+  "passenger": "Meera",
   "safetyStatus": "safe",
   "driverState": "attentive",
   "deviceState": "online",
@@ -75,7 +130,7 @@ There is no `PATCH` or `DELETE` for guardians, rides, or alerts.
   "speedKmh": 34.5,
   "heading": 90,
   "score": 98,
-  "shareLink": "vms://trip/ride-1842",
+  "shareLink": "vms://trip/trip-meera-b",
   "position": { "latitude": 12.9716, "longitude": 77.5946 },
   "seats": [
     { "id": "driver", "label": "Driver", "occupied": true },
@@ -83,602 +138,361 @@ There is no `PATCH` or `DELETE` for guardians, rides, or alerts.
     { "id": "rear-left", "label": "Rear Left", "occupied": true },
     { "id": "rear-right", "label": "Rear Right", "occupied": false }
   ],
-  "updatedAt": "2026-10-28T10:15:00+00:00",
+  "updatedAt": "2026-11-18T10:15:00+00:00",
   "publisherOnline": true,
   "status": "active",
   "startedAt": 1761560000000,
   "endedAt": null,
-  "route": [
-    { "latitude": 12.9716, "longitude": 77.5946 },
-    { "latitude": 12.9800, "longitude": 77.6100 }
-  ]
+  "route": [{ "latitude": 12.9716, "longitude": 77.5946 }],
+  "driver": { "known": true, "rosterKey": "4827", "personId": "p-emily", "name": "Emily Carter" }
 }
 ```
 
 | Field | Values |
 |---|---|
-| `safetyStatus` | `safe`, `caution`, `emergency` |
+| `passenger` | Names of passengers who claimed this trip, comma separated. `""` until someone claims. |
+| `safetyStatus` | `safe`, `caution` (high/critical alert), `emergency` (SOS) |
 | `driverState` | `attentive`, `drowsy`, `distracted`, `unavailable` |
-| `deviceState` | `online` or `offline`. This is the vehicle heartbeat. |
-| `publisherOnline` | `true` when a video frame arrived in the last minute |
+| `deviceState` | `online` or `offline` |
+| `publisherOnline` | JPEG in the last minute |
 | `status` | `active` or `ended` |
-| `startedAt` / `endedAt` | epoch ms, or `null`. On a history open, these are the selected trip, not a new ride id. |
-| `route` | Ordered GPS points for the map. Empty array when that trip has no fix. One point is a pin, not a line. At most 200 points. |
-| `position` | Last known point. Use it for the car marker. On a history open this is the trip's end pin. |
-| `score` | integer. Starts at 98. SOS drops it by 20 (floor 8). High or critical alerts drop it by 8 (floor 46). |
+| `score` | starts at 98; SOS −20 (floor 8); high/critical −8 (floor 46) |
+| `route` | at most 200 points; `[]` no line; one point = pin only |
+| `etaMin`, `speedKmh`, `heading` | number or `null` |
+| `position.latitude` / `longitude` | number or `null` |
 
-Seat `id`: `driver`, `front`, `rear-left`, `rear-right`.
+On an **ended** trip the live fields are blanked: `seats: []`, `driverState: "unavailable"`, speed/eta/heading `null`, `publisherOnline: false`, and `position` is the trip's last point.
 
-`GET /v1/rides/{rideId}/cabin` returns only:
+`GET /v1/rides/{rideId}?startedAt={ms}` focuses one start. `403` `not on this trip` if you are not its passenger or a linked guardian of its passenger.
 
-```json
-{ "driverState": "attentive", "seats": [], "safetyStatus": "safe" }
-```
+Unknown driver: `"driver": { "known": false, "rosterKey": "", "personId": "", "name": "" }`. Faces stay on the Jetson.
 
----
+### Trip row (`GET /v1/me/trips`)
 
-## History
+`{ id, rideId, deviceId, passenger, passengerId, status, startedAt, endedAt, safetyStatus, score, alertCount, start, end, driver }`. Newest first, at most 40. `passengerId` is whose trip it is (for a guardian with several passengers).
 
-The phone keeps one ride id, `ride-1842`. Each time the vehicle runs, the API stores another trip under that same id. The trip key is `startedAt` (epoch ms). Do not mint a new ride id per trip, and do not key the list on `id` alone: every row has `id: "ride-1842"`.
-
-The list still loads when the Jetson is offline. `deviceState` on the live ride tells you the car is offline. The saved trips stay.
-
-### List
-
-`GET /v1/history?deviceId=orin-nano-01`
-
-Newest `startedAt` first. Omit `deviceId` to list every device.
+### Alert
 
 ```json
 {
-  "rides": [
-    {
-      "id": "ride-1842",
-      "deviceId": "orin-nano-01",
-      "passenger": "Meera Shah",
-      "status": "ended",
-      "startedAt": 1761560000000,
-      "endedAt": 1761563600000,
-      "safetyStatus": "caution",
-      "score": 82,
-      "alertCount": 2,
-      "start": { "latitude": 12.9716, "longitude": 77.5946 },
-      "end": { "latitude": 12.9800, "longitude": 77.6100 }
-    },
-    {
-      "id": "ride-1842",
-      "deviceId": "orin-nano-01",
-      "passenger": "Meera Shah",
-      "status": "active",
-      "startedAt": 1761567200000,
-      "endedAt": null,
-      "safetyStatus": "safe",
-      "score": 98,
-      "alertCount": 0,
-      "start": { "latitude": 12.9800, "longitude": 77.6100 },
-      "end": { "latitude": 12.9850, "longitude": 77.6200 }
-    }
-  ]
-}
-```
-
-| Field | Use on the history row |
-|---|---|
-| `startedAt` | Identity of this trip. Pass it when the user opens the row. |
-| `endedAt` | `null` while that trip is still the open one. |
-| `status` | `active` or `ended` |
-| `start` / `end` | Pins for the row. Either can be `null` when GPS was missing. |
-| `alertCount` | Number on the row. |
-
-### Map for the trip the user opened
-
-`GET /v1/rides/ride-1842?startedAt=1761560000000`
-
-Same Ride object as the live screen, plus the selected trip's `startedAt`, `endedAt`, `status`, `score`, `safetyStatus`, and `route`.
-
-```json
-{
-  "id": "ride-1842",
-  "startedAt": 1761560000000,
-  "endedAt": 1761563600000,
-  "status": "ended",
-  "position": { "latitude": 12.9800, "longitude": 77.6100 },
-  "route": [
-    { "latitude": 12.9716, "longitude": 77.5946 },
-    { "latitude": 12.9750, "longitude": 77.6020 },
-    { "latitude": 12.9800, "longitude": 77.6100 }
-  ]
-}
-```
-
-Draw `route` in order as the polyline. Put the car marker on `position` (the last point). `start` from the history row is the other pin.
-
-| `route` | What to draw |
-|---|---|
-| `[]` | No GPS for that trip. Show the trip card without a line. |
-| one point | A single marker. Do not draw a line. |
-| two or more | Polyline from first to last, marker on the last point. |
-
-An unknown `startedAt` still returns `200` and `route: []`. It does not 404.
-
-Leave `startedAt` off (`GET /v1/rides/ride-1842`) for the live home screen. That returns the newest trip that already has a GPS point, which may be the open trip.
-
-`GET /v1/rides/{id}/alerts?startedAt={ms}` returns only alerts from that trip. An unknown `startedAt` returns `200` and `alerts: []`. Leave `startedAt` off for every alert on the ride. Drop a map pin where `coordinate.latitude` and `coordinate.longitude` are not null.
-
----
-
-## Alerts
-
-`GET /v1/rides/{rideId}/alerts?status=all&channel=dms&startedAt={ms}`
-
-`startedAt` is optional. When it is set, the list is that trip only (`at` from `startedAt` through `endedAt`, or still open if the trip has not ended).
-
-`status`: `all` (default), `open`, `emergency` (`high` or `critical`), `caution` (`info`, `low`, `medium`). Unknown `status` returns every alert.
-
-`channel`: `dms` (driver) or `cms` (cabin). Omit it for both.
-
-```json
-{
-  "alerts": [
-    {
-      "id": "alert-1",
-      "tripId": "ride-1842",
-      "kind": "distraction",
-      "orinType": "DISTRACTION",
-      "channel": "dms",
-      "severity": "high",
-      "title": "Driver distraction",
-      "detail": "head turned",
-      "at": 1761560000000,
-      "locationLabel": "head_turned",
-      "coordinate": { "latitude": null, "longitude": null },
-      "acknowledged": false,
-      "evidenceId": null,
-      "origin": "vehicle",
-      "confidence": 0.9,
-      "clipId": "clip-abc123"
-    }
-  ]
+  "id": "alert-1",
+  "tripId": "ride-cab-b",
+  "kind": "sos",
+  "orinType": "SOS",
+  "channel": "dms",
+  "severity": "critical",
+  "title": "SOS raised",
+  "detail": "Meera raised SOS.",
+  "at": 1761560000000,
+  "locationLabel": "",
+  "coordinate": { "latitude": 12.9716, "longitude": 77.5946 },
+  "acknowledged": false,
+  "clipId": "clip-abc123",
+  "evidenceId": null,
+  "origin": "vehicle",
+  "tripStartedAt": 1761559000000,
+  "audience": "family"
 }
 ```
 
 | Field | Values |
 |---|---|
 | `kind` | `distraction`, `drowsiness`, `sos`, `seat_occupancy`, `suspicious_activity`, `harsh_braking`, `route_deviation` |
-| `channel` | `dms` or `cms` |
-| `severity` | `info`, `low`, `medium`, `high`, `critical` |
-| `origin` | `vehicle` or `device` (phone SOS) |
-| `clipId` | id of the alert clip, or `null`. This is the only place the app reads the clip id |
+| `channel` | `dms` (driver / audio) or `cms` (cabin) |
+| `severity` | `info`, `low`, `medium`, `high`, `critical` (SOS always `critical`; seat occupancy `info`) |
+| `origin` | `device` (phone SOS) or `vehicle` |
+| `audience` | `family` goes to push; coaching stays on the vehicle |
 
-`POST /v1/alerts/{alertId}/ack` with no body. Returns the same alert with `acknowledged: true`. `404` if missing.
+### Guardian link (passenger view)
+
+```json
+{
+  "id": "link-3f9a1c2b7d",
+  "status": "linked",
+  "phone": "+919845011008",
+  "name": "Priya",
+  "relationship": "Mother",
+  "guardianId": "person-8c1d2e3f4a",
+  "notify": true,
+  "watch": true,
+  "talk": true,
+  "createdAt": 1761550000000,
+  "linkedAt": 1761551000000
+}
+```
+
+`status`: `pending` (number not signed up as a guardian yet — show "Waiting for sign-up") or `linked`. `guardianId` is `null` while pending. `notify` / `watch` / `talk` are what this guardian may do on her trips; all default `true`. Live video and talk still need the cabin's Accept.
+
+### Passenger link (guardian view)
+
+`{ id, passengerId, name, phone, relationship, notify, watch, talk, linkedAt }`.
+
+### Notice
+
+`{ id, at, title, body, guardianNames, origin }`.
 
 ---
 
-## VLM analysis
+## REST (phone)
 
-Not an alert. Latest description only. DMS is the driver scene. CMS is the cabin scene.
+### Sign in
 
-`GET /v1/rides/{rideId}/analysis`
+**POST `/v1/session/otp`** `{ "phone": "98450 11008", "name": "Priya", "role": "guardian" }`
 
-`GET /v1/rides/{rideId}/analysis?channel=dms`
+Phone may be 10 digits (country `+91` is added), or full `+CC…`. `role` is `passenger` or `guardian`; required for a new number. Nothing is saved until the code is proven.
 
-`GET /v1/rides/{rideId}/analysis?channel=cms`
+```json
+{ "ok": true, "phone": "+919845011008", "expiresAt": 1761560300000, "code": "123456" }
+```
+
+**POST `/v1/session`** `{ "phone": "98450 11008", "code": "123456" }`
+
+```json
+{ "token": "<jwt>", "expiresAt": 1761646400000, "personId": "person-8c1d2e3f4a", "role": "guardian", "name": "Priya", "phone": "+919845011008" }
+```
+
+- `401` wrong or expired code. Offer "send again".
+- `409` `this number is registered as a passenger` — the number already has the other role. Role cannot be changed.
+- `400` `role must be passenger or guardian` — new number without a role. Request a new code with the role.
+
+On a guardian's sign-in every `pending` link naming that number becomes `linked`.
+
+**GET `/v1/me`** `{ personId, name, phone, role, currentTrip }`. `403` `sign in again and choose passenger or guardian` means an old account without a role: send it back to the role picker and OTP.
+
+**GET `/v1/me/trips`** `{ "trips": [ … ] }`. Passenger: trips she claimed. Guardian: trips of her linked passengers that had not ended before the passenger added her.
+
+### Guardians (passenger only)
+
+- **GET `/v1/me/guardians`** → `{ "guardians": [link] }`
+- **POST `/v1/me/guardians`** `{ "phone", "name?", "relationship?", "notify?", "watch?", "talk?" }` → link. Same phone again updates the row. `400` own number. `409` that number is a passenger.
+- **PATCH `/v1/me/guardians/{id}`** `{ "name?", "relationship?", "notify?", "watch?", "talk?" }` → link
+- **DELETE `/v1/me/guardians/{id}`** → `{ "ok": true }`. She stops seeing your trips at once.
+
+### Passengers (guardian only)
+
+- **GET `/v1/me/passengers`** → `{ "passengers": [link] }` (linked only)
+- **DELETE `/v1/me/passengers/{id}`** → `{ "ok": true }`. Leave this passenger.
+
+### I'm in this cab (passenger only)
+
+Cabin QR is a short hex **claim code**. It works only while that trip is open, and dies when the trip ends. A ride id or trip id is not a code.
+
+**POST `/v1/trips/claim`** `{ "code": "A3F19C" }` → `{ ok, tripId, rideId, startedAt, occupant: { personId, role, name } }`. Her linked guardians get a push "Meera started a trip". `404` `that code is not an open trip`. `403` for a guardian.
+
+**GET `/v1/trips/{tripId}/occupants`** — only for people allowed on that trip.
+
+### Alerts, SOS, map, cabin
+
+**GET `/v1/rides/{rideId}/alerts?status=all&channel=dms&startedAt={ms}`** — alerts of **that trip only**, newest first. `status`: `all` \| `open` \| `emergency` \| `caution`. `clipId` is `null` until upload (~30 s).
+
+**POST `/v1/alerts/{alertId}/ack`** — guardian, no body → Alert with `acknowledged: true`.
+
+**POST `/v1/rides/{rideId}/sos`** `{ "latitude?", "longitude?", "source": "phone" }` — open trip only (`410` after it ends). The name comes from the signed-in passenger.
+
+```json
+{ "id": "sos-…", "at": 1761560000000, "topic": "ride/ride-1842/sos", "origin": "device", "note": "Notified Priya", "alert": {} }
+```
+
+**POST `/v1/rides/{rideId}/telemetry`** — passenger, open trip. `{ "latitude", "longitude", "heading?", "speedKmh?", "etaMin?" }` → Ride.
+
+**GET `/v1/rides/{rideId}/cabin`** `{ driverState, seats, safetyStatus }` — open trip only.
+
+### Share, notices, push
+
+**POST `/v1/rides/{rideId}/share`** — passenger → `{ link, expiresAt, origin }` (`vms://trip/trip-…`). The link opens only for people already allowed on the trip.
+
+**GET `/v1/rides/{rideId}/notices?startedAt=`** — notices of that trip.
+
+**POST `/v1/devices/{personId}/push-token`** — path is **your `personId`**, not the Jetson.
+
+```json
+{ "token": "ExponentPushToken[…]" }
+```
+
+`{ "ok": true }`. Push `data`: `rideId`, `tripId`, `alertId`, `kind`, `severity`, `audience`. `kind: "trip_started"` is the claim push. **Open `tripId`.** Pushes go only to linked guardians with `notify` on.
+
+### Analysis, stills, video, talk, clips, record, snap
+
+**GET `/v1/rides/{rideId}/analysis?channel=dms|cms`** — open trip only. Not an alert. Sides are `null` until the car publishes. Unknown channel `400`.
 
 ```json
 {
   "deviceId": "orin-nano-01",
   "updatedAt": 1761560000000,
-  "dms": {
-    "scene": "Driver facing forward, both hands on the wheel.",
-    "hazards": [],
-    "confidence": 0.82,
-    "suppressed": [],
-    "observations": {
-      "handsOnWheel": true,
-      "gaze": "forward",
-      "viewBlocked": false,
-      "lighting": "ok",
-      "cameraBlocked": false
-    },
-    "at": 1761560000000
-  },
-  "cms": {
-    "scene": "Adult in front. Child in rear-left.",
-    "hazards": [],
-    "confidence": 0.74,
-    "suppressed": [],
-    "observations": {
-      "occupants": { "adults": 2, "children": 1 },
-      "childUnattended": false,
-      "aggression": "calm",
-      "viewBlocked": false,
-      "weaponOrSmoke": false
-    },
-    "at": 1761560000000
-  }
+  "dms": { "scene": "…", "hazards": [], "confidence": 0.82, "observations": {}, "at": 1761560000000 },
+  "cms": { "scene": "…", "hazards": [], "confidence": 0.74, "observations": {}, "at": 1761560000000 }
 }
 ```
 
-A side that has not arrived yet is `null`. Both sides stay `null` while the car is running with the VLM off. `aggression` is `calm`, `argument`, or `panic`. Show `dms` on the driver page and `cms` on the cabin page. Driver alerts still come from the detector (`kind` `distraction` / `drowsiness`), not from `dms.hazards`.
+**GET `/v1/rides/{rideId}/frames/live?channel=dms|cms`** — guardian, open trip. `{ url, at }`. Load `{BASE}{url}` with the bearer header. `404` until the first frame.
 
----
-
-## Live stills
-
-One current JPEG per channel, with the capture time.
-
-`GET /v1/rides/{rideId}/frames/live?channel=dms`
-
-`GET /v1/rides/{rideId}/frames/live?channel=cms`
+**GET `/v1/rides/{rideId}/video?track=all`** — guardian with `watch`, open trip.
 
 ```json
 {
-  "rideId": "ride-1842",
-  "channel": "dms",
-  "at": 1761561800500,
-  "url": "/v1/rides/ride-1842/frames/live/image?channel=dms"
-}
-```
-
-Load the picture from `{BASE}` + `url`. That URL is `GET /v1/rides/{rideId}/frames/live/image?channel=dms` (or `cms`) and the body is the JPEG, not JSON. `404` until the first frame. `403` when sharing is off. If `at` is more than about 15 seconds old, show the still as stale.
-
-`dms` is the driver camera. `cms` is the cabin camera. This is the idle still on the trip page. It is not the Watch stream and not the alert clip. While Watch is publishing, the car stops these JPEG uploads, so `at` goes stale on purpose. Keep showing the LiveKit tracks during Watch. After `POST /video/cancel`, the stills start again.
-
----
-
-## Live video
-
-Watch is two pictures plus the cabin microphone. The app does not call the car.
-
-1. `GET /video` tells the car to start. Until this call, the car stays on JPEG stills and does not join the room.
-2. Connect a LiveKit client to `url` with `token`.
-3. Subscribe to the video tracks named `driver` and `cabin`, and the audio track named `cabin`.
-4. `POST /video/cancel` tells the car to leave the room. The stream stays up until that cancel.
-
-`GET /v1/rides/{rideId}/video?track=all`
-
-`track` may be `all` (default), `driver`, or `cabin`. Use `all` for Watch.
-
-```json
-{
-  "url": "ws://YOUR_VPS_IP:7880",
+  "url": "ws://VPS_IP:7880",
   "mode": "livekit",
   "stream": "webrtc",
-  "token": "<viewer jwt>",
+  "token": "<jwt>",
   "room": "ride-1842",
   "tracks": ["driver", "cabin"],
   "expiresAt": 1761560900000,
   "publisherOnline": true,
-  "publish": true,
   "preview": "/v1/rides/ride-1842/video/preview"
 }
 ```
 
-Use `url` exactly as returned. It may be `ws://`, not `wss://`.
+`mode: livekit` → connect LiveKit, subscribe video `driver`, video `cabin`, audio `cabin`. `dummy` → JPEG `{BASE}{preview}?track=driver` (only for the guardian the cabin accepted). `403` `waiting for the cabin` until Accept; `403` `watch is not allowed` if the passenger turned it off. `410` trip ended. Stop: `POST …/video/cancel`.
 
-| Track name | What the car sends |
-|---|---|
-| `driver` | Driver camera. On the current Orin this is the USB webcam. |
-| `cabin` | Cabin camera. On the current Orin this is the cabin video file until a second camera is plugged in. |
-| `cabin` (audio) | Cabin microphone. Same name as the cabin video track. Subscribe to the audio track, not a second video. |
+**POST `/v1/rides/{rideId}/video/talk`** — guardian with `talk`. Publish audio `guardian-mic`. `409` if not LiveKit.
 
-| Field | Meaning |
-|---|---|
-| `publish` | `true` after this call. The car joins the room and sends both video tracks until cancel. |
-| `stream` | `webrtc` while Watch is on. `jpeg` when nobody is watching. |
-| `token` | Viewer token. It cannot publish. Refresh by calling `GET /video` again before `expiresAt`. That call does not stop the stream. |
-| `publisherOnline` | `true` when a JPEG arrived in the last minute. During Watch the car pauses JPEGs, so this flag can go `false` while LiveKit is still playing. Keep the player up from the room connection. Use this flag on the trip page, before Watch. |
+**GET `/v1/rides/{rideId}/clips/{clipId}`** `{ id, channel, alertId, frames: [{ at, url }], videoUrl }` — anyone on the clip's trip. Load `{BASE}` + paths with the bearer header.
 
-| `mode` | What to do |
-|---|---|
-| `livekit` | Connect to `url` with `token`. Subscribe to video `driver`, video `cabin`, and audio `cabin`. LiveKit decodes — do not JPEG-decode these frames. |
-| `local` | No LiveKit server. Poll `GET /v1/rides/{rideId}/video/live` (~2s). JSON has `image_b64` (JPEG). Base64-decode into an Image — never a video player. See [`GUARDIAN_ANDROID_DECODE.md`](./GUARDIAN_ANDROID_DECODE.md). |
-| `dummy` | No moving stream. `publish` is `false`. Show the JPEG from `{BASE}{preview}?track=driver` or `track=cabin` in an Image. |
+**POST `/v1/rides/{rideId}/recordings`** — guardian, no body. Stop `POST …/recordings/{id}/cancel`. List `GET …/recordings?startedAt=` (your own only). Play when `status` is `ready`.
 
-`403` when sharing is off.
+**POST `/v1/rides/{rideId}/snapshots`** `{ channel: "dms"|"cms" }` — guardian. List `GET …/snapshots?startedAt=` (your own only).
 
-`POST /v1/rides/{rideId}/video/cancel` has no body.
-
-```json
-{ "ok": true, "publish": false, "room": "ride-1842" }
-```
-
-`404` if the ride does not exist. The next time the car asks for a token it leaves the room and JPEG stills resume.
-
-## Speak
-
-This is the phone microphone played on the cabin speaker. It is separate from Watch. Watch sends the cabin microphone to the phone.
-
-`POST /v1/rides/{rideId}/video/talk` has no body. The app publishes one audio track named `guardian-mic` and does not subscribe.
-
-```json
-{
-  "url": "ws://YOUR_VPS_IP:7880",
-  "token": "<jwt canPublish microphone only>",
-  "room": "ride-1842",
-  "expiresAt": 1761560900000,
-  "tracks": ["guardian-mic"]
-}
-```
-
-`POST /v1/rides/{rideId}/video/talk/cancel` stops it. The car drops the speaker on its next poll.
-
-```json
-{ "ok": true, "talk": false, "room": "ride-1842" }
-```
-
-`403` when sharing is off. `409` when the server is not in LiveKit mode. Cancel does not stop Watch.
-
-`GET /v1/rides/{rideId}/video/preview?track=driver` returns a JPEG body (`track` is `driver` or `cabin`). Show that JPEG before Watch connects and if the room fails. The trip-page still is `frames/live`. The moving stream is the two LiveKit tracks when `mode` is `livekit`.
-
----
-
-## Alert clip
-
-Only a few seconds around a danger alert are stored. The full trip is not a video.
-
-When `alert.clipId` is set:
-
-`GET /v1/rides/{rideId}/clips/{clipId}`
-
-```json
-{
-  "id": "clip-abc123",
-  "rideId": "ride-1842",
-  "alertId": "alert-1",
-  "channel": "dms",
-  "startAt": 1761561196000,
-  "endAt": 1761561204000,
-  "frames": [
-    { "at": 1761561196000, "url": "/v1/media/clip-abc123/0.jpg" },
-    { "at": 1761561200000, "url": "/v1/media/clip-abc123/1.jpg" }
-  ],
-  "videoUrl": "/v1/media/clip-abc123/clip.mp4"
-}
-```
-
-Play `{BASE}` + `videoUrl` (`GET /v1/media/{clipId}/clip.mp4`). The body is `video/mp4`, about 8 seconds: 4 seconds before the alert and 4 seconds after. That file is what the guardian watches for this alert on this trip. `frames` are the same moment as stills. `channel` `dms` is the driver camera. `cms` is the cabin camera. `videoUrl` is `null` only when the car could not encode the file. `403` when sharing is off. `404` when that clip is not on this ride.
-
-The alert socket event does not include the picture. MQTT does not either. `clipId` is `null` until the car finishes the upload, which can take up to about 30 seconds. When the first payload has `clipId: null`, read `GET /alerts` again before showing "no video". Do not try to open `snapshot_path`; that path exists only on the Jetson.
+**GET `/health`** `{ "ok": true, "mqtt": { "connected": true } }` — app does not need to poll.
 
 ---
 
 ## WebSocket
 
-`ws://YOUR_VPS_IP:8000/v1/rides/{rideId}/live`
+`ws://host/v1/rides/{rideId}/live?token={jwt}`
 
-Replace `http` with `ws`. The server ignores text you send. Close the socket to leave.
+Only the passenger or a linked guardian of the **open** trip can connect. Close codes: `1008` not allowed, `4410` your trip on this car has ended. When the car starts or ends a trip the server closes every socket with `4001`; reconnect once, and stop on `1008` / `4410`.
 
-| `type` | Payload |
-|---|---|
-| `telemetry` | `{ "type": "telemetry", "ride": Ride }` |
-| `status` | `{ "type": "status", "ride": Ride }` |
-| `alert` | `{ "type": "alert", "alert": Alert, "ride": Ride }` |
-| `sos` | `{ "type": "sos", "alert": Alert, "ride": Ride, "notified"?: string[] }` |
-| `analysis` | `{ "type": "analysis", "channel": "dms" or "cms", "analysis": { scene, hazards, confidence, suppressed, observations, at } }` |
+Keep it open. Ignore sending text. Close to leave.
 
-On `telemetry` and `status`, replace the ride in local state. On `alert` and `sos`, replace the ride and prepend the alert. On `analysis`, replace only that channel's scene.
+| `type` | When | Payload |
+|---|---|---|
+| `telemetry` | phone telemetry | `{ ride }` |
+| `status` | vehicle heartbeat | `{ ride }` |
+| `alert` | vehicle alert | `{ alert, ride }` |
+| `analysis` | VLM slice | `{ channel, analysis }` |
+| `sos` | phone SOS or vehicle SOS | `{ alert, ride, notified? }` |
+
+Replace local ride on `telemetry` / `status`. Prepend alert on `alert` / `sos`.
 
 ```js
-const ws = new WebSocket(`${base.replace(/^http/, "ws")}/v1/rides/${rideId}/live`);
+const ws = new WebSocket(`${base.replace(/^http/, "ws")}/v1/rides/${rideId}/live?token=${token}`);
 ws.onmessage = (ev) => {
   const msg = JSON.parse(ev.data);
   if (msg.type === "telemetry" || msg.type === "status") setRide(msg.ride);
   else if (msg.type === "alert" || msg.type === "sos") {
     setRide(msg.ride);
     prependAlert(msg.alert);
-  } else if (msg.type === "analysis") setAnalysis(msg.channel, msg.analysis);
+  }
+};
+ws.onclose = (ev) => {
+  if (ev.code === 4001) reconnect();
+  else if (ev.code === 4410) showTripEnded();
 };
 ```
 
 ---
 
-## SOS
+## Fetch helpers (paste into Expo)
 
-`POST /v1/rides/{rideId}/sos`
+OTP JSON includes `code` until MSG91 is configured. Home is `GET /v1/me/trips`.
 
-```json
-{
-  "passenger": "Meera Shah",
-  "latitude": 12.9716,
-  "longitude": 77.5946,
-  "source": "phone"
+```ts
+type Role = "passenger" | "guardian";
+
+function authHeaders(token: string): HeadersInit {
+  return {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+async function requestOtp(base: string, phone: string, role: Role, name = "") {
+  const response = await fetch(`${base}/v1/session/otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phone, name, role }),
+  });
+  if (!response.ok) throw new Error((await response.json()).detail ?? `OTP failed (${response.status})`);
+  return response.json() as Promise<{ ok: boolean; phone: string; code?: string; expiresAt: number }>;
+}
+
+async function createSession(base: string, phone: string, code: string) {
+  const response = await fetch(`${base}/v1/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phone, code }),
+  });
+  if (response.status === 409) throw new Error((await response.json()).detail);
+  if (!response.ok) throw new Error(`Sign in failed (${response.status})`);
+  return response.json() as Promise<{
+    token: string;
+    expiresAt: number;
+    personId: string;
+    role: Role;
+    name: string;
+    phone: string;
+  }>;
+}
+
+async function loadHome(base: string, token: string) {
+  const me = await fetch(`${base}/v1/me`, { headers: authHeaders(token) });
+  if (me.status === 401 || me.status === 403) throw new Error("sign in required");
+  if (!me.ok) throw new Error(`Me failed (${me.status})`);
+  const trips = await fetch(`${base}/v1/me/trips`, { headers: authHeaders(token) });
+  if (!trips.ok) throw new Error(`Trips failed (${trips.status})`);
+  return { me: await me.json(), trips: (await trips.json()).trips };
+}
+
+async function addGuardian(base: string, token: string, phone: string, relationship = "") {
+  const response = await fetch(`${base}/v1/me/guardians`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify({ phone, relationship }),
+  });
+  if (!response.ok) throw new Error((await response.json()).detail ?? `Add failed (${response.status})`);
+  return response.json();
+}
+
+async function claimCab(base: string, token: string, code: string) {
+  const response = await fetch(`${base}/v1/trips/claim`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify({ code }),
+  });
+  if (response.status === 404) throw new Error("That code is not an open trip.");
+  if (!response.ok) throw new Error(`Claim failed (${response.status})`);
+  return response.json() as Promise<{ tripId: string; rideId: string; startedAt: number }>;
+}
+
+async function openTrip(base: string, token: string, tripId: string) {
+  const response = await fetch(`${base}/v1/rides/${tripId}`, { headers: authHeaders(token) });
+  if (response.status === 403) throw new Error("not on this trip");
+  if (!response.ok) throw new Error(`Trip failed (${response.status})`);
+  return response.json();
+}
+
+async function raiseSos(base: string, token: string, rideId: string, coordinate?: { latitude: number; longitude: number }) {
+  const response = await fetch(`${base}/v1/rides/${rideId}/sos`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: JSON.stringify({ ...coordinate, source: "phone" }),
+  });
+  if (response.status === 410) throw new Error("this trip has ended");
+  if (!response.ok) throw new Error(`SOS failed (${response.status})`);
+  return response.json();
 }
 ```
-
-All fields are optional.
-
-```json
-{
-  "id": "sos-a1b2c3d4e5f6",
-  "at": 1761560000000,
-  "topic": "ride/ride-1842/sos",
-  "origin": "device",
-  "note": "Notified Priya Shah",
-  "pushed": 1,
-  "alert": {}
-}
-```
-
-`note` is `"Notified nobody sharing"` when no guardian has sharing on. `alert` is an Alert. `pushed` is how many phones were sent a notification. This also pushes a `sos` event on the live socket.
-
----
-
-## Telemetry
-
-`POST /v1/rides/{rideId}/telemetry`
-
-`latitude` and `longitude` are required. The other fields are optional and only overwrite the stored value when sent. CamelCase or snake_case is accepted for the optional names.
-
-```json
-{
-  "latitude": 12.9716,
-  "longitude": 77.5946,
-  "heading": 90,
-  "speedKmh": 34.5,
-  "etaMin": 12
-}
-```
-
-Response is a Ride. Also pushes `telemetry` on the live socket.
-
----
-
-## Guardians
-
-`GET /v1/rides/{rideId}/guardians`
-
-```json
-{
-  "guardians": [
-    {
-      "id": "g-priya",
-      "name": "Priya Shah",
-      "relationship": "Mother",
-      "phone": "+91 98450 11008",
-      "sharing": true,
-      "lastNotifiedAt": null
-    }
-  ]
-}
-```
-
-`lastNotifiedAt` is `null` until that guardian is included in an SOS. An unknown ride returns an empty list, not `404`.
-
-`POST /v1/rides/{rideId}/guardians`
-
-```json
-{ "name": "Anita Shah", "relationship": "mother", "phone": "+9198...", "sharing": true }
-```
-
-`name` is required. Response: `{ "id": "g-1a2b3c4d" }`. `404` if the ride does not exist.
-
-`POST /v1/rides/{rideId}/guardians/{guardianId}/sharing`
-
-No body. Flips `sharing`. Response: `{ "id": "g-priya", "sharing": false }`. `404` if that guardian is not on this ride.
-
-You cannot edit the name or phone, and you cannot delete a guardian.
-
----
-
-## Share and notices
-
-`POST /v1/rides/{rideId}/share` with no body.
-
-```json
-{ "link": "vms://trip/ride-1842", "origin": "vehicle" }
-```
-
-`GET /v1/rides/{rideId}/notices`
-
-```json
-{
-  "notices": [
-    {
-      "id": "notice-abc123",
-      "at": 1761560000000,
-      "title": "Trip link refreshed",
-      "body": "vms://trip/ride-1842",
-      "guardianNames": ["Priya Shah"],
-      "origin": "device"
-    }
-  ]
-}
-```
-
----
-
-## Push token
-
-`POST /v1/devices/{guardianId}/push-token`
-
-`guardianId` must be an existing guardian id (`g-…`), not the Jetson device id. `404` otherwise.
-
-```json
-{ "token": "<fcm token>", "ride_id": "ride-1842" }
-```
-
-`ride_id` is accepted and ignored. Response: `{ "ok": true }`.
-
-SOS and alerts with severity `high` or `critical` are sent to every sharing guardian who has a token. An Expo token (`ExponentPushToken[...]`) is delivered by Expo. Any other token is delivered by FCM when `FCM_SERVER_KEY` is set on the API. The notification `data` is `rideId`, `alertId`, `kind`, and `severity`. Lower alerts stay on the WebSocket only.
-
----
-
-## Health
-
-`GET /health`
-
-```json
-{
-  "ok": true,
-  "mqtt": { "host": "emqx", "connected": true, "error": "" },
-  "ride": "ride-1842",
-  "livekit": { "url": "ws://YOUR_VPS_IP:7880", "configured": true, "mode": "livekit", "watch": "webrtc" }
-}
-```
-
-Use this to confirm the API is up. The app does not need to poll it.
-
----
-
-## Guardian recordings and snaps
-
-These are what the guardian starts. They are not alert clips. Alert clips stay on `alerts[].clipId`.
-
-`POST /v1/rides/{rideId}/recordings`
-
-```json
-{ "action": "start", "guardianId": "g-priya" }
-```
-
-```json
-{
-  "id": "rec-ab12cd34",
-  "rideId": "ride-1842",
-  "guardianId": "g-priya",
-  "status": "recording",
-  "startedAt": 1761560000000,
-  "endedAt": null,
-  "videoUrl": null,
-  "audio": true
-}
-```
-
-The car records the cabin picture and the cabin microphone until she stops it, or for 10 minutes. `POST /v1/rides/{rideId}/recordings/{id}/cancel` sets `status` to `stopping`. When the file is uploaded, `status` is `ready` and `videoUrl` is `/v1/media/recordings/{id}/clip.mp4`. Play `{BASE}` + `videoUrl`. The MP4 contains the video and the cabin audio.
-
-`GET /v1/rides/{rideId}/recordings?guardianId=g-priya` lists her takes, newest first. Omit `guardianId` for every recording on the trip.
-
-`POST /v1/rides/{rideId}/snapshots`
-
-```json
-{ "guardianId": "g-priya", "channel": "dms" }
-```
-
-`channel` is `dms` or `cms`. This copies the current live still. `404` if no still has arrived yet.
-
-```json
-{
-  "id": "snap-ab12cd34",
-  "rideId": "ride-1842",
-  "guardianId": "g-priya",
-  "channel": "dms",
-  "at": 1761560000000,
-  "url": "/v1/media/snapshots/snap-ab12cd34/snap.jpg"
-}
-```
-
-`GET /v1/rides/{rideId}/snapshots?guardianId=g-priya` is her snap list. Load `{BASE}` + `url`.
-
-`403` when sharing is off. One recording can be in progress per ride. A second start returns that same recording.
 
 ---
 
 ## Do not call from the app
 
-These are for the Jetson. They require `MEDIA_DEVICE_KEY`, which the phone must not have.
+Jetson / operator only (`MEDIA_DEVICE_KEY` or operator key):
 
+- `POST /v1/devices` (register a board)
 - `POST /v1/devices/{deviceId}/media-token`
-- `POST /v1/devices/{deviceId}/video/frame`
-- `POST /v1/devices/{deviceId}/video/live`
-- `POST /v1/devices/{deviceId}/clips`
-- `POST /v1/devices/{deviceId}/recordings/{id}`
+- `POST /v1/devices/{deviceId}/video/frame` and `…/video/live`
+- `POST /v1/devices/{deviceId}/clips` and `…/recordings/{id}`
+- `POST /v1/devices/{deviceId}/trip-session` and `GET /v1/devices/{deviceId}/trip-claim?key=` (cabin QR source)
+- `GET /v1/devices/{deviceId}/places`
+- `POST /v1/devices/{deviceId}/drivers`

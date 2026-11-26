@@ -5,7 +5,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring, w
 import { CabinTalkPublisher } from "@/components/media/CabinTalkPublisher";
 import { CabinWatchPlayer, type WatchLayout } from "@/components/media/CabinWatchPlayer";
 import { LiveStill } from "@/components/media/LiveStill";
-import { cameraReading, readingTone, type ReadingTone } from "@/components/media/StreamReading";
+import { cameraReading } from "@/components/media/StreamReading";
 import { SnapShotFly, type FlyRect } from "@/components/media/SnapShotFly";
 import { AppText } from "@/components/ui/AppText";
 import { Camera, CircleDot, Ear, Mic, Video } from "@/components/ui/icons";
@@ -29,20 +29,13 @@ type HostRef = {
 const INK = "#F5F5F7";
 const GLASS = "rgba(28,28,30,0.62)";
 
-const VIEWS = [
+const CAMERAS = [
   { id: "both", label: "Both" },
-  { id: "cms", label: "Cabin" },
   { id: "dms", label: "Driver" },
+  { id: "cms", label: "Cabin" },
 ] as const;
 
 const PANE_GAP = 4;
-const WIDE = 16 / 9;
-
-const READING_WASH: Record<Exclude<ReadingTone, "plain">, string> = {
-  ok: "rgba(215,247,107,0.18)",
-  caution: "rgba(230,177,90,0.22)",
-  danger: "rgba(255,69,58,0.22)",
-};
 
 function measureWindow(node: HostRef): Promise<FlyRect> {
   return new Promise((resolve, reject) => {
@@ -79,25 +72,24 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
-  const [layout, setLayout] = useState<WatchLayout>("both");
+  const [cameras, setCameras] = useState<WatchLayout>("both");
+  const [streaming, setStreaming] = useState(false);
   const [channel, setChannel] = useState<MediaChannel>("dms");
   const [flight, setFlight] = useState<Flight | null>(null);
-  const [aspect, setAspect] = useState({ driver: WIDE, cabin: WIDE });
-
   const boxScale = useSharedValue(1);
   const watching = Boolean(videoSession);
   const speaking = Boolean(talkSession);
   const recordingNow = activeRecording?.status === "recording";
   const stageWidth = Math.max(screenWidth - 40, 280);
-  const driverH = Math.round(stageWidth / (watching ? WIDE : aspect.driver));
-  const cabinH = Math.round(stageWidth / (watching ? WIDE : aspect.cabin));
-  const showDriver = layout !== "cms";
-  const showCabin = layout !== "dms";
+  const showDriver = cameras !== "cms";
+  const showCabin = cameras !== "dms";
+  const pairH = Math.min(240, Math.round(stageWidth * 0.5));
+  const singleH = Math.min(560, Math.round(stageWidth * 0.86));
+  const driverH = showDriver && showCabin ? pairH : singleH;
+  const cabinH = showDriver && showCabin ? pairH : singleH;
   const stageHeight = (showDriver ? driverH : 0) + (showCabin ? cabinH : 0) + (showDriver && showCabin ? PANE_GAP : 0);
   const driverText = showDriver ? cameraReading(analysis?.dms) : null;
   const cabinText = showCabin ? cameraReading(analysis?.cms) : null;
-  const driverTone = readingTone(showDriver ? analysis?.dms : null);
-  const cabinTone = readingTone(showCabin ? analysis?.cms : null);
 
   useEffect(() => {
     if (!videoSession || videoSession.mode !== "livekit" || !videoSession.expiresAt) return;
@@ -111,7 +103,7 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
   const styles = useMemo(
     () =>
       StyleSheet.create({
-        wrap: { gap: 14 },
+        wrap: { gap: 22 },
         stage: {
           borderRadius: 28,
           overflow: "hidden",
@@ -119,24 +111,9 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
         },
         stills: { flex: 1, gap: PANE_GAP, backgroundColor: "#000" },
         switchSlot: { alignItems: "center" },
-        reading: {
-          position: "absolute",
-          left: 16,
-          right: 16,
-          alignItems: "center",
-        },
-        readingText: {
-          color: INK,
-          fontSize: 11,
-          lineHeight: 14,
-          textAlign: "center",
-          textShadowColor: "rgba(0,0,0,0.85)",
-          textShadowOffset: { width: 0, height: 1 },
-          textShadowRadius: 3,
-        },
         switchTrack: {
           flexDirection: "row",
-          width: 240,
+          alignSelf: "stretch",
           padding: 3,
           borderRadius: 999,
           backgroundColor: GLASS,
@@ -145,7 +122,7 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
         },
         switchItem: {
           flex: 1,
-          minHeight: 34,
+          minHeight: 44,
           borderRadius: 999,
           alignItems: "center",
           justifyContent: "center",
@@ -212,21 +189,26 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
     boxScale.value = withSequence(withTiming(1.08, { duration: 120 }), withSpring(1, { damping: 14, stiffness: 220 }));
   };
 
-  const onLayout = (next: WatchLayout) => {
-    setLayout(next);
+  const onCamera = (next: WatchLayout) => {
+    setCameras(next);
     if (next === "dms" || next === "cms") setChannel(next);
   };
 
-  const onWatch = () =>
-    run("watch", async () => {
-      if (watching) {
+  const onWatch = () => {
+    if (streaming) {
+      void run("watch", async () => {
         if (useRideStore.getState().activeRecording?.status === "recording") await stopRecording();
         await stopWatch();
         setListening(false);
-        return;
-      }
-      await startWatch();
-    });
+        setStreaming(false);
+      });
+      return;
+    }
+    setStreaming(true);
+    if (!useRideStore.getState().videoSession) {
+      void run("watch", () => startWatch());
+    }
+  };
 
   const onListen = () =>
     run("listen", async () => {
@@ -306,11 +288,6 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
       }
     });
 
-  const onAspect = (which: "driver" | "cabin", ratio: number) => {
-    if (!Number.isFinite(ratio) || ratio < 0.4 || ratio > 3) return;
-    setAspect((current) => (Math.abs(current[which] - ratio) < 0.02 ? current : { ...current, [which]: ratio }));
-  };
-
   return (
     <View
       ref={(node) => {
@@ -321,8 +298,8 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
     >
       <View style={styles.switchSlot}>
         <View style={styles.switchTrack}>
-          {VIEWS.map((item) => {
-            const selected = layout === item.id;
+          {CAMERAS.map((item) => {
+            const selected = cameras === item.id;
             return (
               <Pressable
                 key={item.id}
@@ -331,7 +308,7 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
                 accessibilityLabel={item.label}
                 onPress={() => {
                   void selectionFeedback();
-                  onLayout(item.id);
+                  onCamera(item.id);
                 }}
                 style={[styles.switchItem, selected && styles.switchOn]}
               >
@@ -351,41 +328,39 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
         collapsable={false}
         style={[styles.stage, { height: stageHeight }]}
       >
-        {watching && videoSession ? (
+        {streaming && videoSession ? (
           <CabinWatchPlayer
             session={videoSession}
             listen={listening}
-            layout={layout}
+            layout={cameras}
             selected={channel}
             onSelect={setChannel}
-            onAspect={onAspect}
-            driverFrame={frameDms}
-            cabinFrame={frameCms}
-            driverPane={showDriver ? driverH : 0}
-            cabinPane={showCabin ? cabinH : 0}
             height={stageHeight}
             broad
+            driverPane={driverH}
+            cabinPane={cabinH}
+            driverCaption={driverText}
+            cabinCaption={cabinText}
           />
+        ) : streaming ? (
+          <View style={[styles.stills, { alignItems: "center", justifyContent: "center" }]}>
+            <ActivityIndicator color={INK} />
+            <AppText variant="caption" style={{ color: INK, marginTop: 8 }}>
+              Starting live video
+            </AppText>
+          </View>
         ) : (
           <View style={styles.stills}>
             {showDriver ? (
-              <LiveStill frame={frameDms} label="Driver" height={driverH} embedded hideTag={layout !== "both"} reloadToken={reloadToken} />
+              <LiveStill frame={frameDms} label="Driver" height={driverH} embedded hideTag={cameras !== "both"} reloadToken={reloadToken} caption={driverText} />
             ) : null}
             {showCabin ? (
-              <LiveStill frame={frameCms} label="Cabin" height={cabinH} embedded hideTag={layout !== "both"} reloadToken={reloadToken} />
+              <LiveStill frame={frameCms} label="Cabin" height={cabinH} embedded hideTag={cameras !== "both"} reloadToken={reloadToken} caption={cabinText} />
             ) : null}
           </View>
         )}
 
-        <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-          <ReadingLine
-            text={driverText}
-            tone={driverTone}
-            bottom={showCabin ? cabinH + PANE_GAP + 10 : 10}
-            styles={styles}
-          />
-          <ReadingLine text={cabinText} tone={cabinTone} bottom={10} styles={styles} />
-
+        <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { zIndex: 4 }]}>
           <View pointerEvents="box-none" style={[styles.rail, styles.railLeft]}>
             <Orb
               label={listening ? "Mute" : "Listen"}
@@ -443,15 +418,15 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
           accessibilityLabel={watching ? "Stop watch" : "Watch"}
           onPress={onWatch}
           disabled={busy === "watch"}
-          style={[styles.watch, watching && styles.watchOn, busy === "watch" && { opacity: 0.55 }]}
+          style={[styles.watch, streaming && styles.watchOn, busy === "watch" && { opacity: 0.55 }]}
         >
           {busy === "watch" ? (
             <ActivityIndicator color={INK} />
           ) : (
             <Video size={18} color={watching ? colors.onDanger : INK} strokeWidth={1.75} />
           )}
-          <AppText variant="caption" style={{ color: watching ? colors.onDanger : INK }}>
-            {watching ? "Stop" : "Watch"}
+          <AppText variant="caption" style={{ color: streaming ? colors.onDanger : INK }}>
+            {streaming ? "Stop live" : "Live"}
           </AppText>
         </Pressable>
       </View>
@@ -476,33 +451,6 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
           }}
         />
       ) : null}
-    </View>
-  );
-}
-
-function ReadingLine({
-  text,
-  tone,
-  bottom,
-  styles,
-}: {
-  text: string | null;
-  tone: ReadingTone;
-  bottom: number;
-  styles: { reading: object; readingText: object };
-}) {
-  if (!text) return null;
-  const wash = tone === "plain" ? null : READING_WASH[tone];
-  return (
-    <View
-      pointerEvents="none"
-      style={[
-        styles.reading,
-        { bottom },
-        wash ? { backgroundColor: wash, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 } : null,
-      ]}
-    >
-      <AppText style={styles.readingText}>{text}</AppText>
     </View>
   );
 }

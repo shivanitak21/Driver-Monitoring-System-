@@ -132,7 +132,8 @@ export const services = createServices();
 
 export function describeServiceError(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.unauthorized) return "You are not authorized for this ride.";
+    if (error.status === 401) return "Your session ended. Sign in again.";
+    if (error.status === 410) return "This journey is over. You can still open alerts and clips.";
     if (error.timedOut) return "The server took too long to respond.";
     if (error.kind === "network") return "Could not reach the guardian API.";
     if (error.kind === "config") return "Set EXPO_PUBLIC_TELEMETRY_URL to connect.";

@@ -17,7 +17,7 @@ const plugins: ExpoConfig["plugins"] = [
   [
     "expo-camera",
     {
-      cameraPermission: "VMS uses the camera when you start a video call.",
+      cameraPermission: "VMS uses the camera to scan the cab code and for video calls.",
       microphonePermission: "VMS uses the microphone when you start a call.",
       recordAudioAndroid: true,
     },
@@ -58,7 +58,7 @@ const config: ExpoConfig = {
     bundleIdentifier: "com.vms.safety",
     infoPlist: {
       NSLocationWhenInUseUsageDescription: "VMS shows your location on the map next to the ride.",
-      NSCameraUsageDescription: "VMS uses the camera when you start a video call.",
+      NSCameraUsageDescription: "VMS uses the camera to scan the cab code and for video calls.",
       NSMicrophoneUsageDescription: "VMS uses the microphone when you start a call.",
       // Guardian API + LiveKit are plain HTTP/WS on the demo VPS.
       NSAppTransportSecurity: {
@@ -97,7 +97,7 @@ const config: ExpoConfig = {
       projectId: "159d8219-a7cd-482f-82fb-300c764c115d",
     },
     // Demo guardian API. Override with EXPO_PUBLIC_TELEMETRY_URL when needed.
-    telemetryUrl: (process.env.EXPO_PUBLIC_TELEMETRY_URL || "http://51.81.81.118:8000").trim(),
+    telemetryUrl: (process.env.EXPO_PUBLIC_TELEMETRY_URL || "https://vps-44ded5f7.vps.ovh.us").trim(),
     mqttUrl: (process.env.EXPO_PUBLIC_MQTT_URL ?? "").trim(),
     mapboxAccessToken: mapboxToken,
     defaultRideId: process.env.EXPO_PUBLIC_RIDE_ID || "ride-1842",

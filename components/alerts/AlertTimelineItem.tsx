@@ -1,7 +1,6 @@
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { AppText } from "@/components/ui/AppText";
-import { Glass } from "@/components/ui/Glass";
 import { statusColor } from "@/components/ui/ScoreRing";
 import { useTheme } from "@/providers/ThemeProvider";
 import type { SafetyAlert } from "@/types/domain";
@@ -12,7 +11,7 @@ type Props = {
   alert: SafetyAlert;
   timeLabel: string;
   showLine: boolean;
-  onAcknowledge: () => void;
+  onAcknowledge?: () => void;
   onEvidence?: () => void;
 };
 
@@ -43,7 +42,6 @@ export function AlertTimelineItem({ alert, timeLabel, showLine: _showLine, onAck
 
   return (
     <View style={styles.wrap} testID={`alert-${alert.kind}`}>
-      <Glass variant="card" radius={22}>
         <View style={[styles.card, alert.acknowledged && styles.acked]}>
           <View style={styles.head}>
             <View style={[styles.dot, { backgroundColor: color }]} />
@@ -73,45 +71,48 @@ export function AlertTimelineItem({ alert, timeLabel, showLine: _showLine, onAck
                 style={[styles.actionBtn, { backgroundColor: colors.bgSoft }]}
               >
                 <AppText variant="caption" style={{ color: colors.ink }}>
-                  {alert.clipId ? "Clip" : "Details"}
+                  Clip
+                </AppText>
+              </Pressable>
+            ) : (
+              <AppText variant="caption" style={{ color: colors.inkMuted }}>
+                Clip on the way
+              </AppText>
+            )}
+            {onAcknowledge ? (
+              <Pressable
+                disabled={alert.acknowledged}
+                onPress={() => {
+                  void selectionFeedback();
+                  onAcknowledge();
+                }}
+                accessibilityRole="button"
+                hitSlop={8}
+                style={[
+                  styles.actionBtn,
+                  {
+                    backgroundColor: colors.bgSoft,
+                  },
+                ]}
+              >
+                <AppText
+                  variant="caption"
+                  style={{ color: alert.acknowledged ? colors.inkFaint : colors.ink }}
+                >
+                  {alert.acknowledged ? "Done" : "Ack"}
                 </AppText>
               </Pressable>
             ) : (
               <View />
             )}
-            <Pressable
-              disabled={alert.acknowledged}
-              onPress={() => {
-                void selectionFeedback();
-                onAcknowledge();
-              }}
-              accessibilityRole="button"
-              hitSlop={8}
-              style={[
-                styles.actionBtn,
-                {
-                  backgroundColor: colors.bgSoft,
-                },
-              ]}
-            >
-              <AppText
-                variant="caption"
-                style={{ color: alert.acknowledged ? colors.inkFaint : colors.ink }}
-              >
-                {alert.acknowledged ? "Done" : "Ack"}
-              </AppText>
-            </Pressable>
           </View>
         </View>
-      </Glass>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: {
-    marginBottom: 10,
-  },
+  wrap: {},
   card: {
     paddingHorizontal: 16,
     paddingVertical: 14,

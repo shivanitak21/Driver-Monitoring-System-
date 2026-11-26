@@ -5,6 +5,11 @@ export type Coordinate = {
 
 export type DataOrigin = "simulated" | "device" | "vehicle";
 
+/** Fixed on the first OTP for this phone number. */
+export type AccountRole = "passenger" | "guardian";
+
+export type GuardianLinkStatus = "pending" | "linked";
+
 export type SafetyStatus = "safe" | "caution" | "emergency";
 
 export type AlertKind =
@@ -46,8 +51,34 @@ export type Guardian = {
   name: string;
   relationship: string;
   phone: string;
+  /** Mirrors `notify` from the link API. */
   sharing: boolean;
   lastNotifiedAt: number | null;
+  status?: GuardianLinkStatus;
+  notify?: boolean;
+  watch?: boolean;
+  talk?: boolean;
+  guardianId?: string | null;
+  linkedAt?: number | null;
+};
+
+/** Guardian's view of a passenger who added this phone number. */
+export type PassengerLink = {
+  id: string;
+  passengerId: string;
+  name: string;
+  phone: string;
+  relationship: string;
+  notify: boolean;
+  watch: boolean;
+  talk: boolean;
+  linkedAt: number | null;
+};
+
+export type TripOccupant = {
+  personId: string;
+  role: string;
+  name: string;
 };
 
 export type GuardianNotice = {
@@ -73,13 +104,15 @@ export type PastTrip = {
   heading: number;
 };
 
-/** Ride row from GET /v1/history — many rows can share the same `id`; key by startedAt. */
+/** Trip row from GET /v1/me/trips. `id` is the trip id. Sockets use `rideId`. */
 export type HistoryRide = {
   id: string;
+  rideId: string;
   deviceId: string;
   passenger: string;
+  passengerId: string;
   status: "active" | "ended";
-  /** Trip identity for this row (epoch ms). */
+  /** Trip start (epoch ms). Several trips can share one rideId. */
   startedAt: number | null;
   endedAt: number | null;
   safetyStatus: SafetyStatus;
@@ -87,6 +120,7 @@ export type HistoryRide = {
   alertCount: number;
   start: Coordinate | null;
   end: Coordinate | null;
+  driverName: string;
 };
 
 export function historyTripKey(trip: Pick<HistoryRide, "id" | "startedAt">) {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import { Bell, Car, ChevronUp, LocateFixed, Settings, X } from "@/components/ui/icons";
+import { Camera, Bell, Car, ChevronUp, LocateFixed, Settings, X } from "@/components/ui/icons";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeIn, FadeInDown, FadeInRight, FadeOut } from "react-native-reanimated";
@@ -30,6 +30,7 @@ import { routeLine, shiftLine } from "@/data/route";
 import { useLiveApiRefresh } from "@/hooks/useLiveApiRefresh";
 import { useTheme } from "@/providers/ThemeProvider";
 import { rideMeta, tripHeadline, useRideStore, useSafetyIndex } from "@/stores/useRideStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { hasAlertClip } from "@/utils/alerts";
 
 export function LiveMapScreen() {
@@ -45,6 +46,9 @@ export function LiveMapScreen() {
   const passengerName = useRideStore((state) => state.passengerName);
   const deviceId = useRideStore((state) => state.deviceId);
   const rideId = useRideStore((state) => state.rideId);
+  const tripId = useRideStore((state) => state.tripId);
+  const tripEndedNote = useRideStore((state) => state.tripEndedNote);
+  const role = useSessionStore((state) => state.session?.role);
   const deviceState = useRideStore((state) => state.deviceState);
   const publisherOnline = useRideStore((state) => state.publisherOnline);
   const score = useRideStore((state) => state.score);
@@ -85,11 +89,13 @@ export function LiveMapScreen() {
   // Show last known coordinates while waiting for the first live GPS fix.
   // Without this, Live stays blank when the device is offline / positionFromApi is false.
   const mapPosition =
-    position &&
-    Number.isFinite(position.latitude) &&
-    Number.isFinite(position.longitude)
-      ? position
-      : null;
+    liveMode && !tripId
+      ? null
+      : position &&
+          Number.isFinite(position.latitude) &&
+          Number.isFinite(position.longitude)
+        ? position
+        : null;
   const liveGeo = useMemo(
     () =>
       mapPosition
@@ -114,15 +120,17 @@ export function LiveMapScreen() {
   };
   const closeRideCard = () => setRideOpen(false);
   const rideTitle = passengerName || rideId || "Ride";
-  const liveCaption = liveMode
-    ? connection !== "live"
-      ? "Syncing"
-      : deviceOnline
-        ? publisherOnline
-          ? "Live tracking"
-          : "Live · cam off"
-        : "Device offline"
-    : "Live";
+  const liveCaption = tripEndedNote
+    ? "Trip ended"
+    : liveMode
+      ? connection !== "live"
+        ? "Syncing"
+        : deviceOnline
+          ? publisherOnline
+            ? "Live tracking"
+            : "Live · cam off"
+          : "Device offline"
+      : "Live";
 
   const styles = useMemo(
     () =>
@@ -333,6 +341,11 @@ export function LiveMapScreen() {
             <IconButton label="Settings" onPress={() => router.push("/settings")}>
               <Settings size={18} color={colors.ink} strokeWidth={1.75} />
             </IconButton>
+            {liveMode && role === "passenger" ? (
+              <IconButton label="Scan cab QR" onPress={() => router.push("/claim")}>
+                <Camera size={18} color={colors.ink} strokeWidth={1.75} />
+              </IconButton>
+            ) : null}
             <IconButton label="Recenter on vehicle" testID="recenter" onPress={() => setFollow(true)}>
               <LocateFixed size={18} color={follow ? colors.ink : colors.inkMuted} strokeWidth={1.75} />
             </IconButton>
@@ -408,7 +421,7 @@ export function LiveMapScreen() {
             style={{ gap: 10 }}
           >
             <View style={{ alignItems: "flex-end", paddingHorizontal: 4 }}>
-              <SosButton onPress={askSos} />
+              {(!liveMode || rideStatus !== "ended") ? <SosButton onPress={askSos} /> : null}
             </View>
             <Glass variant="sheet" radius={30} intensity={52}>
               <View style={{ paddingHorizontal: 18, paddingVertical: 16 }}>
@@ -484,7 +497,7 @@ export function LiveMapScreen() {
                 </View>
               </Glass>
             </Pressable>
-            <SosButton onPress={askSos} />
+            {(!liveMode || rideStatus !== "ended") ? <SosButton onPress={askSos} /> : null}
           </Animated.View>
         )}
       </View>
@@ -494,8 +507,8 @@ export function LiveMapScreen() {
           <View testID="boot-overlay">
             <ScreenState
               kind="loading"
-              title={liveMode ? "Connecting to guardian API" : "Finding the ride"}
-              body={liveMode ? `${rideId} · ${deviceId}` : "BMW M5"}
+              title={liveMode ? "Loading your trips" : "Finding the ride"}
+              body={liveMode ? (tripId ? tripId : "Checking the session") : "BMW M5"}
             />
           </View>
         </ScreenGradient>
@@ -507,11 +520,27 @@ export function LiveMapScreen() {
             <ScreenState
               kind="error"
               title="Could not load the ride"
-              body={connectionError ?? "Could not reach http://51.81.81.118:8000. Retry when the API is up."}
+              body={connectionError ?? "Could not reach the guardian API. Retry when it is up."}
               actionLabel="Retry"
               onAction={retry}
             />
           </View>
+        </ScreenGradient>
+      ) : null}
+
+      {!booting && liveMode && !tripId && connection !== "error" ? (
+        <ScreenGradient style={styles.boot}>
+          <ScreenState
+            kind="empty"
+            title="No trips yet"
+            body={
+              role === "guardian"
+                ? "Ask your passenger to add this number in their app."
+                : "Scan the code on the cab screen when you get in."
+            }
+            actionLabel={role === "passenger" ? "Scan cab QR" : undefined}
+            onAction={role === "passenger" ? () => router.push("/claim") : undefined}
+          />
         </ScreenGradient>
       ) : null}
     </View>

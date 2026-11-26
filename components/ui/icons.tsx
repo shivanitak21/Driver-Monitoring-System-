@@ -47,6 +47,14 @@ export function ChevronLeft(props: IconProps) {
   );
 }
 
+export function ChevronRight(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="m9 18 6-6-6-6" />
+    </Svg>
+  );
+}
+
 export function ChevronDown(props: IconProps) {
   return (
     <Svg {...frame(props)}>
@@ -164,6 +172,24 @@ export function Ear(props: IconProps) {
     <Svg {...frame(props)}>
       <Path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10" />
       <Path d="M6 8.5a3 3 0 0 0 6 0" />
+    </Svg>
+  );
+}
+
+export function Home(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="M4 10.5 12 4l8 6.5" />
+      <Path d="M6.5 9.8V20h11V9.8" />
+    </Svg>
+  );
+}
+
+export function User(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Circle cx="12" cy="8" r="3.2" />
+      <Path d="M5.5 19.2c1.3-2.6 3.5-3.7 6.5-3.7s5.2 1.1 6.5 3.7" />
     </Svg>
   );
 }

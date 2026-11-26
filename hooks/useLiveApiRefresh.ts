@@ -20,24 +20,27 @@ export function useLiveApiRefresh(
   useFocusEffect(
     useCallback(() => {
       if (!liveMode) return;
+      const quiet = (work: Promise<unknown>) => {
+        void work.catch(() => undefined);
+      };
       if (kind === "alerts") {
-        void refreshAlerts("all");
+        quiet(refreshAlerts("all"));
         return;
       }
       if (kind === "guardians") {
-        void Promise.all([refreshGuardians(), refreshNotices()]);
+        quiet(Promise.all([refreshGuardians(), refreshNotices()]));
         return;
       }
       if (kind === "cabin") {
         // Do not call GET /video here — that starts Watch publish on the car.
-        void Promise.all([refreshCabin(), refreshFrames(), refreshAnalysis()]);
+        quiet(Promise.all([refreshCabin(), refreshFrames(), refreshAnalysis()]));
         return;
       }
       if (kind === "notices") {
-        void refreshNotices();
+        quiet(refreshNotices());
         return;
       }
-      void refreshAll().then(() => refreshHistory().catch(() => undefined));
+      quiet(refreshAll().then(() => refreshHistory()));
     }, [
       kind,
       liveMode,

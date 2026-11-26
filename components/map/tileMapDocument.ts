@@ -59,8 +59,8 @@ export function buildTileMapHtml(input: TileMapInput) {
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
-    html, body, #map { height: 100%; margin: 0; background: ${background}; }
-    .leaflet-container { background: ${background}; font: 12px/1.4 system-ui, sans-serif; }
+    html, body, #map { height: 100%; margin: 0; background: ${background}; touch-action: none; }
+    .leaflet-container { background: ${background}; font: 12px/1.4 system-ui, sans-serif; touch-action: none; }
     .car-icon {
       width: 56px;
       height: 56px;
@@ -272,10 +272,15 @@ export function buildTileMapHtml(input: TileMapInput) {
 
       state.map = L.map("map", {
         zoomControl: true,
-        attributionControl: true,
-        zoomSnap: 1,
-        zoomDelta: 1
+        attributionControl: false,
+        zoomSnap: 0.5,
+        zoomDelta: 0.5,
+        touchZoom: true,
+        scrollWheelZoom: true,
+        doubleClickZoom: true,
+        boxZoom: true
       }).setView(center, 15);
+      if (state.map.touchZoom) state.map.touchZoom.enable();
 
       baseLayer().addTo(state.map);
 

@@ -4,7 +4,7 @@ import { Image } from "expo-image";
 
 import { AppText } from "@/components/ui/AppText";
 import { clock } from "@/constants/format";
-import { bustMediaUrl } from "@/services/api/media";
+import { authedImageSource, bustMediaUrl } from "@/services/api/media";
 import { useTheme } from "@/providers/ThemeProvider";
 import type { LiveFrame } from "@/types/domain";
 
@@ -20,6 +20,7 @@ export function LiveStill({
   /** Extra top space so a control above the picture does not cover the name. */
   tagClearance = 0,
   hideTag = false,
+  caption,
 }: {
   frame: LiveFrame | null;
   label: string;
@@ -29,6 +30,8 @@ export function LiveStill({
   embedded?: boolean;
   tagClearance?: number;
   hideTag?: boolean;
+  /** Vision-model sentence, drawn on the picture. */
+  caption?: string | null;
 }) {
   const { colors } = useTheme();
   const [failed, setFailed] = useState(false);
@@ -37,6 +40,7 @@ export function LiveStill({
   const uri = frame
     ? bustMediaUrl(frame.imageUrl, reloadToken != null ? reloadToken : frame.at)
     : "";
+  const source = authedImageSource(uri);
 
   useEffect(() => {
     setFailed(false);
@@ -71,15 +75,26 @@ export function LiveStill({
           maxWidth: "70%",
         },
         empty: { padding: 18, alignItems: "center" },
+        caption: {
+          position: "absolute",
+          left: 12,
+          right: 12,
+          bottom: 12,
+          zIndex: 2,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          borderRadius: 12,
+          backgroundColor: "rgba(8,9,12,0.72)",
+        },
       }),
     [colors.line, embedded, height, tagClearance],
   );
 
   return (
     <View style={styles.frame}>
-      {uri && !failed ? (
+      {source && !failed ? (
         <Image
-          source={{ uri }}
+          source={source}
           style={styles.image}
           contentFit={embedded ? "contain" : "cover"}
           transition={120}
@@ -95,6 +110,13 @@ export function LiveStill({
           </AppText>
         </View>
       )}
+      {caption ? (
+        <View style={styles.caption} pointerEvents="none">
+          <AppText numberOfLines={3} style={{ color: "#FFFFFF", fontSize: 14, lineHeight: 18, textAlign: "center" }}>
+            {caption}
+          </AppText>
+        </View>
+      ) : null}
       {uri && !failed && !hideTag ? (
         <View style={styles.tag} pointerEvents="none">
           <View style={styles.tagPill}>

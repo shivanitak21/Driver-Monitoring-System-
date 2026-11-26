@@ -6,6 +6,7 @@ import { AlertTimelineItem } from "@/components/alerts/AlertTimelineItem";
 import { Page } from "@/components/layout/Page";
 import { ApiStatusBanner } from "@/components/system/ApiStatusBanner";
 import { AppText } from "@/components/ui/AppText";
+import { InsetGroup } from "@/components/ui/InsetGroup";
 import { Glass } from "@/components/ui/Glass";
 import { ScreenState } from "@/components/ui/ScreenState";
 import { Segmented } from "@/components/ui/Segmented";
@@ -15,8 +16,8 @@ import type { AlertStatusFilter } from "@/services/api/types";
 import { useLiveApiRefresh } from "@/hooks/useLiveApiRefresh";
 import { useTheme } from "@/providers/ThemeProvider";
 import { useRideStore } from "@/stores/useRideStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import type { MediaChannel } from "@/types/domain";
-import { hasAlertClip } from "@/utils/alerts";
 import { selectionFeedback } from "@/utils/haptics";
 
 const statusFilters = [
@@ -44,15 +45,14 @@ export function AlertsScreen() {
   const connectionError = useRideStore((state) => state.connectionError);
   const offline = useOffline();
   const { colors } = useTheme();
+  const role = useSessionStore((state) => state.session?.role);
+  const canAck = role !== "passenger" || !liveMode;
   const [filter, setFilter] = useState<AlertStatusFilter | "open">(liveMode ? "all" : "open");
   const [channel, setChannel] = useState<"all" | MediaChannel>("all");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const listed = useMemo(
-    () => (liveMode ? alerts.filter((alert) => hasAlertClip(alert)) : alerts),
-    [alerts, liveMode],
-  );
+  const listed = alerts;
   const openCount = useMemo(() => listed.filter((alert) => !alert.acknowledged).length, [listed]);
 
   useEffect(() => {
@@ -74,9 +74,13 @@ export function AlertsScreen() {
     return [...filtered].sort((a, b) => b.at - a.at);
   }, [channel, filter, listed]);
 
+  useEffect(() => {
+    if (role === "passenger") router.replace("/");
+  }, [role]);
+
   const onRefresh = useCallback(() => {
     if (!liveMode) return;
-    void refreshAlerts("all");
+    void refreshAlerts("all").catch(() => undefined);
   }, [liveMode, refreshAlerts]);
 
   const onFilterChange = (id: string) => {
@@ -87,19 +91,18 @@ export function AlertsScreen() {
     setChannel(id as "all" | MediaChannel);
   };
 
+  if (role === "passenger") return null;
+
   return (
     <Page
       title="Alerts"
       subtitle={
-        liveMode
-          ? `${openCount} open · ${listed.length} with a clip`
-          : openCount > 0
-            ? `${openCount} open`
-            : "Nothing waiting"
+        openCount > 0 ? `${openCount} open` : listed.length > 0 ? `${listed.length} alerts` : "Nothing waiting"
       }
       refreshing={refreshing}
       onRefresh={liveMode ? onRefresh : undefined}
       action={
+        canAck ? (
         <Pressable
           onPress={() => {
             void selectionFeedback();
@@ -124,6 +127,7 @@ export function AlertsScreen() {
             Clear
           </AppText>
         </Pressable>
+        ) : null
       }
     >
       {offline ? (
@@ -157,8 +161,8 @@ export function AlertsScreen() {
           body={
             liveMode
               ? filter === "all" && channel === "all"
-                ? "Alerts appear here after the car attaches a clip id. That can take about half a minute."
-                : "Nothing matches these filters. Switch to All / Both to see every event with a clip."
+                ? "Safety events for this ride show up here. A clip can take about half a minute."
+                : "Nothing matches these filters."
               : "Open events show up as the ride continues."
           }
           actionLabel={filter === "all" && channel === "all" ? undefined : "Show all"}
@@ -172,21 +176,27 @@ export function AlertsScreen() {
           }
         />
       ) : (
-        <View>
+        <InsetGroup>
           {visible.map((alert, index) => (
             <AlertTimelineItem
               key={alert.id}
               alert={alert}
               timeLabel={timeAgo(alert.at)}
               showLine={index < visible.length - 1}
-              onAcknowledge={() => {
-                setActionError(null);
-                void acknowledge(alert.id).catch((error: Error) => setActionError(error.message));
-              }}
-              onEvidence={() => router.push(`/evidence/${alert.id}`)}
+              onAcknowledge={
+                canAck
+                  ? () => {
+                      setActionError(null);
+                      void acknowledge(alert.id).catch((error: Error) => setActionError(error.message));
+                    }
+                  : undefined
+              }
+              onEvidence={
+                alert.clipId ? () => router.push(`/evidence/${alert.id}`) : undefined
+              }
             />
           ))}
-        </View>
+        </InsetGroup>
       )}
     </Page>
   );

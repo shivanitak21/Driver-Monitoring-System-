@@ -7,10 +7,11 @@ import * as Linking from "expo-linking";
 import { Page } from "@/components/layout/Page";
 import { AppText } from "@/components/ui/AppText";
 import { Button } from "@/components/ui/Button";
-import { Glass } from "@/components/ui/Glass";
+import { InsetGroup } from "@/components/ui/InsetGroup";
 import { Segmented } from "@/components/ui/Segmented";
 import { useTheme, type Appearance } from "@/providers/ThemeProvider";
 import { useRideStore } from "@/stores/useRideStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 
 export function SettingsScreen() {
   const [location, requestLocation] = useForegroundPermissions();
@@ -22,6 +23,8 @@ export function SettingsScreen() {
   const setShowDevice = useRideStore((state) => state.setShowDeviceLocation);
   const offline = useRideStore((state) => state.offlineOverride);
   const setOffline = useRideStore((state) => state.setOfflineOverride);
+  const session = useSessionStore((state) => state.session);
+  const clearSession = useSessionStore((state) => state.clearSession);
   const { colors, appearance, setAppearance } = useTheme();
   const [locationDenied, setLocationDenied] = useState(false);
   const locationGranted = Boolean(location?.granted);
@@ -40,10 +43,9 @@ export function SettingsScreen() {
 
   return (
     <Page title="Settings" subtitle="Appearance · permissions · cabin" back>
-      <Glass variant="card" radius={22} style={{ marginBottom: 14 }}>
+      <InsetGroup header="Appearance">
         <View style={styles.block}>
-          <AppText variant="strong">Appearance</AppText>
-          <AppText variant="caption">Light and dark are equally polished.</AppText>
+          <AppText variant="caption">Follows the phone, or stays light or dark.</AppText>
           <Segmented
             value={appearance}
             onChange={(id) => setAppearance(id as Appearance)}
@@ -54,9 +56,9 @@ export function SettingsScreen() {
             ]}
           />
         </View>
-      </Glass>
+      </InsetGroup>
 
-      <Glass variant="card" radius={24} style={{ marginBottom: 14 }}>
+      <InsetGroup header="Permissions">
         <View style={styles.group}>
           <PermissionRow
             title="Location"
@@ -101,9 +103,9 @@ export function SettingsScreen() {
             onRequest={() => void requestMicrophone()}
           />
         </View>
-      </Glass>
+      </InsetGroup>
 
-      <Glass variant="card" radius={22} style={{ marginBottom: 14 }}>
+      <InsetGroup>
         <View style={styles.toggleCard}>
           <View style={styles.toggleRow}>
             <View style={styles.flex}>
@@ -119,9 +121,9 @@ export function SettingsScreen() {
             />
           </View>
         </View>
-      </Glass>
+      </InsetGroup>
 
-      <Glass variant="card" radius={22} style={{ marginBottom: 14 }}>
+      <InsetGroup>
         <View style={styles.toggleCard}>
           <View style={styles.toggleRow}>
             <View style={styles.flex}>
@@ -137,10 +139,22 @@ export function SettingsScreen() {
             />
           </View>
         </View>
-      </Glass>
+      </InsetGroup>
 
       {!location?.granted && location?.canAskAgain === false ? (
         <Button label="Open system settings" tone="ghost" onPress={() => void Linking.openSettings()} />
+      ) : null}
+
+      {session ? (
+        <InsetGroup header="Account">
+          <View style={styles.block}>
+            <AppText variant="strong">{session.name || "Signed in"}</AppText>
+            <AppText variant="caption">
+              {session.phone} · {session.role === "guardian" ? "Guardian" : "Passenger"}
+            </AppText>
+            <Button label="Sign out" tone="ghost" onPress={clearSession} />
+          </View>
+        </InsetGroup>
       ) : null}
     </Page>
   );
