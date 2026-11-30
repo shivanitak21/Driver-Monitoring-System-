@@ -20,11 +20,20 @@ export function ScreenGradient({ children, style, tone = "screen" }: Props) {
     <View style={[styles.fill, style]}>
       <LinearGradient
         colors={[...stops]}
-        locations={tone === "sheet" ? [0, 1] : [0, 0.45, 1]}
-        start={{ x: 0.5, y: 0 }}
-        end={{ x: 0.5, y: 1 }}
+        locations={tone === "sheet" ? [0, 1] : [0, 0.42, 1]}
+        start={{ x: 0.15, y: 0 }}
+        end={{ x: 0.85, y: 1 }}
         style={StyleSheet.absoluteFill}
       />
+      {tone === "screen" ? (
+        <LinearGradient
+          pointerEvents="none"
+          colors={[colors.accentSoft, "transparent"]}
+          start={{ x: 0.2, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.wash}
+        />
+      ) : null}
       {children}
     </View>
   );
@@ -33,5 +42,13 @@ export function ScreenGradient({ children, style, tone = "screen" }: Props) {
 const styles = StyleSheet.create({
   fill: {
     flex: 1,
+  },
+  wash: {
+    position: "absolute",
+    top: -90,
+    right: -70,
+    width: 280,
+    height: 240,
+    borderRadius: 140,
   },
 });

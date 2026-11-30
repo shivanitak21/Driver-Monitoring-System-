@@ -13,6 +13,8 @@ import type { GuardianRecording, GuardianSnapshot } from "@/types/domain";
 type Props = {
   recordings: GuardianRecording[];
   snapshots: GuardianSnapshot[];
+  /** Light type on the black camera stage. */
+  onDark?: boolean;
 };
 
 /** Play a local H.264/AAC `.mp4` (from video_b64 or a downloaded clip). Not a JPEG. */
@@ -30,8 +32,10 @@ const STATUS: Record<GuardianRecording["status"], string> = {
   failed: "Failed",
 };
 
-export function CabinLibrary({ recordings, snapshots }: Props) {
+export function CabinLibrary({ recordings, snapshots, onDark = false }: Props) {
   const { colors } = useTheme();
+  const ink = onDark ? "#F5F5F7" : colors.ink;
+  const muted = onDark ? "rgba(245,245,247,0.72)" : colors.inkMuted;
   const seen = useRef(new Set<string>());
   const [freshId, setFreshId] = useState<string | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
@@ -76,9 +80,9 @@ export function CabinLibrary({ recordings, snapshots }: Props) {
         },
         card: {
           borderRadius: 22,
-          backgroundColor: colors.bgRaised,
+          backgroundColor: onDark ? "rgba(255,255,255,0.08)" : colors.bgRaised,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: colors.line,
+          borderColor: onDark ? "rgba(255,255,255,0.12)" : colors.line,
           overflow: "hidden",
         },
         row: {
@@ -93,7 +97,7 @@ export function CabinLibrary({ recordings, snapshots }: Props) {
         },
         rowFirst: { borderTopWidth: 0 },
       }),
-    [colors],
+    [colors, onDark],
   );
 
   if (snapshots.length === 0 && recordings.length === 0) return null;
@@ -103,8 +107,8 @@ export function CabinLibrary({ recordings, snapshots }: Props) {
       {snapshots.length > 0 ? (
         <View style={styles.block}>
           <View style={styles.head}>
-            <AppText variant="caption">Snaps</AppText>
-            <AppText variant="caption">{snapshots.length}</AppText>
+            <AppText variant="caption" style={{ color: muted }}>Snaps</AppText>
+            <AppText variant="caption" style={{ color: muted }}>{snapshots.length}</AppText>
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.snaps}>
             {snapshots.slice(0, 12).map((snap) => {
@@ -120,9 +124,9 @@ export function CabinLibrary({ recordings, snapshots }: Props) {
                     source={authedImageSource(snap.imageUrl) ?? { uri: snap.imageUrl }}
                     style={styles.thumb}
                     contentFit="cover"
-                    cachePolicy="none"
+                    cachePolicy="memory-disk"
                   />
-                  <AppText variant="caption" numberOfLines={1}>
+                  <AppText variant="caption" numberOfLines={1} style={{ color: muted }}>
                     {snap.channel === "cms" ? "Cabin" : "Driver"} · {clock(snap.at)}
                   </AppText>
                 </Pressable>
@@ -141,8 +145,8 @@ export function CabinLibrary({ recordings, snapshots }: Props) {
       {recordings.length > 0 ? (
         <View style={styles.block}>
           <View style={styles.head}>
-            <AppText variant="caption">Recordings</AppText>
-            <AppText variant="caption">{recordings.length}</AppText>
+            <AppText variant="caption" style={{ color: muted }}>Recordings</AppText>
+            <AppText variant="caption" style={{ color: muted }}>{recordings.length}</AppText>
           </View>
           <View style={styles.card}>
             {playing ? (
@@ -161,11 +165,11 @@ export function CabinLibrary({ recordings, snapshots }: Props) {
             {recordings.slice(0, 8).map((rec, index) => (
               <View key={rec.id} style={[styles.row, index === 0 && !playing && styles.rowFirst]}>
                 <View style={{ flex: 1, gap: 2 }}>
-                  <AppText variant="strong" style={{ fontSize: 15 }}>
+                  <AppText variant="strong" style={{ fontSize: 15, color: ink }}>
                     {rec.id.startsWith("phone-") ? "Live recording" : STATUS[rec.status]}
                     {rec.audio ? " · audio" : ""}
                   </AppText>
-                  <AppText variant="caption">{clock(rec.startedAt)}</AppText>
+                  <AppText variant="caption" style={{ color: muted }}>{clock(rec.startedAt)}</AppText>
                 </View>
                 {rec.status === "ready" && rec.videoUrl ? (
                   <Pressable

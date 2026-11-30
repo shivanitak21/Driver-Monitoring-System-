@@ -1,26 +1,24 @@
-import { useMemo } from "react";
-import { View, StyleSheet } from "react-native";
+import { useMemo, type ReactNode } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
 import { router } from "expo-router";
 
 import { Page } from "@/components/layout/Page";
-import { DoodleAvatar } from "@/components/people/DoodleAvatar";
-import { SosButton } from "@/components/safety/SosButton";
 import { ApiStatusBanner } from "@/components/system/ApiStatusBanner";
 import { StatusChip } from "@/components/system/StatusChip";
-import { TripHistoryCard } from "@/components/trips/TripHistoryCard";
 import { AppText } from "@/components/ui/AppText";
 import { Button } from "@/components/ui/Button";
-import { InsetGroup } from "@/components/ui/InsetGroup";
+import { Camera, ChevronRight, Route, Users } from "@/components/ui/icons";
 import { ScreenState } from "@/components/ui/ScreenState";
-import { rideDate } from "@/constants/format";
+import { rideDuration } from "@/features/home/people";
+import { useLiveApiRefresh } from "@/hooks/useLiveApiRefresh";
 import { useTheme } from "@/providers/ThemeProvider";
 import { useRideStore } from "@/stores/useRideStore";
 import { useSessionStore } from "@/stores/useSessionStore";
-import { historyTripKey } from "@/types/domain";
-import { presenceTone, rideDuration } from "@/features/home/people";
+import { selectionFeedback } from "@/utils/haptics";
 
 export function PassengerHome() {
-  const { colors } = useTheme();
+  useLiveApiRefresh("all");
+  const { colors, scheme } = useTheme();
   const name = useSessionStore((state) => state.session?.name) || "there";
   const joinedTripId = useSessionStore((state) => state.joinedTripId);
   const history = useRideStore((state) => state.history);
@@ -28,109 +26,187 @@ export function PassengerHome() {
   const rideStatus = useRideStore((state) => state.rideStatus);
   const safetyStatus = useRideStore((state) => state.safetyStatus);
   const startedAt = useRideStore((state) => state.startedAt);
-  const connection = useRideStore((state) => state.connection);
   const guardians = useRideStore((state) => state.guardians);
   const booting = useRideStore((state) => state.booting);
   const refreshing = useRideStore((state) => state.refreshing);
-  const refreshHistory = useRideStore((state) => state.refreshHistory);
-  const askSos = useRideStore((state) => state.askSos);
-  const tripEndedNote = useRideStore((state) => state.tripEndedNote);
+  const refreshAll = useRideStore((state) => state.refreshAll);
 
-  const joined = Boolean(joinedTripId && tripId && joinedTripId === tripId);
-  const past = useMemo(
-    () =>
-      [...history]
-        .filter((trip) => trip.status !== "active")
-        .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-        .slice(0, 3),
-    [history],
+  const active = useMemo(() => history.find((trip) => trip.status === "active") ?? null, [history]);
+  const onThisRide = Boolean(
+    active &&
+      rideStatus !== "ended" &&
+      (active.id === tripId || (joinedTripId && joinedTripId === tripId)),
   );
-  const linked = guardians;
+  const night = scheme === "light";
+  const heroBg = night ? "#14161C" : colors.bgRaised;
+  const heroInk = night ? "#F4F5F7" : colors.ink;
+  const heroMuted = night ? "rgba(244,245,247,0.72)" : colors.inkMuted;
+
+  const openCurrent = () => {
+    const id = active?.id || tripId;
+    if (!id) return;
+    router.push(`/trip/${id}`);
+  };
 
   return (
     <Page
       title="Home"
-      subtitle={`Hello, ${name.split(" ")[0]}`}
+      subtitle={name.split(" ")[0]}
       refreshing={refreshing}
-      onRefresh={() => void refreshHistory()}
+      onRefresh={() => void refreshAll().catch(() => undefined)}
     >
-      <ApiStatusBanner onRetry={() => void refreshHistory()} />
-      <View style={styles.hello}>
-        <DoodleAvatar name={name} size={72} />
-      </View>
-
+      <ApiStatusBanner onRetry={() => void refreshAll().catch(() => undefined)} />
       {booting ? <ScreenState kind="loading" title="Loading your trips" /> : null}
 
-      {!joined ? (
-        <View style={[styles.card, { backgroundColor: colors.bgRaised }]}>
-          <AppText variant="title" style={{ fontSize: 22, lineHeight: 28 }}>
-            Enter your cabin code
+      {!onThisRide ? (
+        <View style={[styles.hero, { backgroundColor: heroBg }]}>
+          <AppText variant="title" style={{ color: heroInk, fontSize: 28, lineHeight: 34 }}>
+            Join this cab
           </AppText>
-          <AppText variant="body" style={{ color: colors.inkMuted }}>
-            The code on the cab screen joins you to this ride. Until then, only past rides are here.
+          <AppText variant="body" style={{ color: heroMuted }}>
+            The code on the cab screen joins you to this ride. It is not your login code.
           </AppText>
-          <Button label="Enter cabin code" onPress={() => router.push("/code")} />
-          <Button label="Add guardian" tone="ghost" onPress={() => router.push("/profile")} />
+          {night ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void selectionFeedback();
+                router.push("/claim?scan=1");
+              }}
+              style={styles.lightButton}
+            >
+              <Camera size={18} color="#14161C" strokeWidth={2} />
+              <AppText variant="strong" style={{ color: "#14161C" }}>
+                Scan QR
+              </AppText>
+            </Pressable>
+          ) : (
+            <Button label="Scan QR" onPress={() => router.push("/claim?scan=1")} />
+          )}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              void selectionFeedback();
+              router.push("/claim");
+            }}
+            style={[styles.quietButton, { backgroundColor: night ? "rgba(255,255,255,0.08)" : colors.bgSoft }]}
+          >
+            <AppText variant="strong" style={{ color: heroInk }}>
+              Enter cabin code
+            </AppText>
+          </Pressable>
         </View>
       ) : (
-        <View style={[styles.card, { backgroundColor: colors.bgRaised }]}>
+        <View style={[styles.hero, { backgroundColor: colors.bgRaised }]}>
           <StatusChip
-            label={rideStatus === "ended" ? "Safe" : connection === "live" ? "Connected" : "Connecting"}
-            tone={presenceTone(rideStatus === "ended" ? "Safe" : "On Ride", safetyStatus)}
+            label={safetyStatus === "emergency" ? "Emergency" : safetyStatus === "caution" ? "Caution" : "On a ride"}
+            tone={safetyStatus === "emergency" ? "danger" : safetyStatus === "caution" ? "warn" : "ok"}
           />
-          <AppText variant="title" style={{ fontSize: 22, lineHeight: 28 }}>
-            {rideStatus === "ended" ? "This journey is over" : "You’re on a ride"}
+          <AppText variant="title" style={{ fontSize: 26, lineHeight: 32 }}>
+            You’re on this ride
           </AppText>
           <AppText variant="body" style={{ color: colors.inkMuted }}>
-            {rideDuration(startedAt, rideStatus === "ended" ? Date.now() : null)}
-            {safetyStatus === "safe" ? " · Looking safe" : safetyStatus === "caution" ? " · Check in" : safetyStatus === "emergency" ? " · Needs attention" : ""}
+            {rideDuration(startedAt, null)} so far
+            {guardians.length > 0
+              ? ` · ${guardians.length} ${guardians.length === 1 ? "person" : "people"} can follow`
+              : " · Add a guardian if someone should follow"}
           </AppText>
-          <AppText variant="strong">Your guardian can monitor this ride.</AppText>
-          <AppText variant="caption" style={{ color: colors.inkMuted }}>
-            {linked.length > 0
-              ? `${linked.length} ${linked.length === 1 ? "person" : "people"} can follow along.`
-              : "Add a guardian if you want someone to follow along."}
-          </AppText>
-          {tripEndedNote ? (
-            <AppText variant="caption" style={{ color: colors.inkMuted }}>
-              {tripEndedNote}
-            </AppText>
-          ) : null}
-          <Button label="Add guardian" tone="ghost" onPress={() => router.push("/profile")} />
-          {rideStatus !== "ended" ? (
-            <View style={styles.sos}>
-              <SosButton onPress={askSos} />
-            </View>
-          ) : null}
+          <Button label="Open ride" onPress={openCurrent} />
         </View>
       )}
 
-      {past.length > 0 ? (
-        <InsetGroup header="Previous rides">
-          {past.map((trip) => (
-            <TripHistoryCard
-              key={historyTripKey(trip)}
-              title={trip.passenger || "Your ride"}
-              meta={[trip.driverName || null, trip.startedAt ? rideDate(trip.startedAt) : null, `score ${trip.score}`]
-                .filter(Boolean)
-                .join(" · ")}
-              status={trip.safetyStatus}
-              onPress={() => {
-                const qs = trip.startedAt != null ? `?startedAt=${encodeURIComponent(String(trip.startedAt))}` : "";
-                router.push(`/trip/${trip.id}${qs}`);
-              }}
-            />
-          ))}
-        </InsetGroup>
-      ) : !booting && !joined ? (
-        <ScreenState kind="empty" title="No past rides" body="When a ride ends, it will show up here." />
-      ) : null}
+      <View style={[styles.links, { backgroundColor: colors.bgRaised }]}>
+        <LinkRow
+          title="Past rides"
+          body="Trips you joined"
+          icon={<Route size={18} color={colors.inkMuted} strokeWidth={1.8} />}
+          onPress={() => router.push("/trips")}
+          divider
+        />
+        <LinkRow
+          title="People who follow you"
+          body={
+            guardians.length > 0
+              ? `${guardians.length} ${guardians.length === 1 ? "guardian" : "guardians"}`
+              : "Under Guardians"
+          }
+          icon={<Users size={18} color={colors.inkMuted} strokeWidth={1.8} />}
+          onPress={() => router.push("/guardians")}
+        />
+      </View>
     </Page>
   );
 }
 
+function LinkRow({
+  title,
+  body,
+  icon,
+  onPress,
+  divider,
+}: {
+  title: string;
+  body: string;
+  icon: ReactNode;
+  onPress: () => void;
+  divider?: boolean;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => {
+        void selectionFeedback();
+        onPress();
+      }}
+      style={[
+        styles.link,
+        divider && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
+      ]}
+    >
+      <View style={[styles.icon, { backgroundColor: colors.bgSoft }]}>{icon}</View>
+      <View style={styles.flex}>
+        <AppText variant="strong">{title}</AppText>
+        <AppText variant="caption" style={{ color: colors.inkMuted }}>
+          {body}
+        </AppText>
+      </View>
+      <ChevronRight size={16} color={colors.inkFaint} strokeWidth={2} />
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  hello: { alignItems: "flex-start", marginBottom: 12 },
-  card: { borderRadius: 22, padding: 16, gap: 10, marginBottom: 16 },
-  sos: { alignItems: "flex-end", marginTop: 4 },
+  hero: { borderRadius: 26, padding: 18, gap: 12, marginBottom: 16 },
+  lightButton: {
+    minHeight: 50,
+    borderRadius: 16,
+    backgroundColor: "#FFFFFF",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  quietButton: {
+    minHeight: 50,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  links: { borderRadius: 22, overflow: "hidden", marginBottom: 12 },
+  link: {
+    minHeight: 68,
+    paddingHorizontal: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  icon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  flex: { flex: 1, gap: 2 },
 });

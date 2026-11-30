@@ -339,6 +339,8 @@ export function CabinMediaBar({ reloadToken }: { reloadToken?: number }) {
             broad
             driverPane={driverH}
             cabinPane={cabinH}
+            driverFrame={frameDms}
+            cabinFrame={frameCms}
             driverCaption={driverText}
             cabinCaption={cabinText}
           />

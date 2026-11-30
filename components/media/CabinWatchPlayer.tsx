@@ -10,6 +10,80 @@ import { buildLiveKitWatchHtml } from "@/services/media/livekitWatchHtml";
 import { useRideStore } from "@/stores/useRideStore";
 import type { LiveFrame, LocalVideoSample, MediaChannel, VideoSession } from "@/types/domain";
 
+function FramePair({
+  showDriver,
+  showCabin,
+  driverStill,
+  cabinStill,
+  driverCaption,
+  cabinCaption,
+  emptyLabel,
+}: {
+  showDriver: boolean;
+  showCabin: boolean;
+  driverStill: string;
+  cabinStill: string;
+  driverCaption?: string | null;
+  cabinCaption?: string | null;
+  emptyLabel: string;
+}) {
+  return (
+    <View style={{ flex: 1, gap: 4, backgroundColor: "#000" }}>
+      {showDriver ? (
+        <StillPane label="Driver" uri={driverStill} caption={driverCaption} emptyLabel={emptyLabel} />
+      ) : null}
+      {showCabin ? (
+        <StillPane label="Cabin" uri={cabinStill} caption={cabinCaption} emptyLabel={emptyLabel} />
+      ) : null}
+    </View>
+  );
+}
+
+function StillPane({
+  label,
+  uri,
+  caption,
+  emptyLabel,
+}: {
+  label: string;
+  uri: string;
+  caption?: string | null;
+  emptyLabel: string;
+}) {
+  return (
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: "#000" }}>
+      {uri ? (
+        <Image source={authedImageSource(uri) ?? { uri }} style={{ width: "100%", height: "100%" }} contentFit="contain" cachePolicy="none" />
+      ) : (
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <AppText variant="caption" style={{ color: "#F5F6F7" }}>
+            {label} · {emptyLabel}
+          </AppText>
+        </View>
+      )}
+      {caption ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: 12,
+            right: 12,
+            bottom: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 12,
+            backgroundColor: "rgba(8,9,12,0.72)",
+          }}
+        >
+          <AppText numberOfLines={3} style={{ color: "#FFFFFF", fontSize: 14, lineHeight: 18, textAlign: "center" }}>
+            {caption}
+          </AppText>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function posterFor(frame: LiveFrame | null | undefined, previewUrl: string, track: "driver" | "cabin") {
   if (frame?.imageUrl) return bustMediaUrl(frame.imageUrl, frame.at);
   if (!previewUrl) return "";
@@ -284,14 +358,21 @@ export function CabinWatchPlayer({
   if (!html) {
     return (
       <View style={styles.wrap}>
-        <View style={styles.fallback}>
-          <AppText variant="caption" style={{ color: "#F5F6F7" }}>
-            Cameras offline
-          </AppText>
-        </View>
+        <FramePair
+          showDriver={showDriver}
+          showCabin={showCabin}
+          driverStill={driverFrame?.imageUrl ? bustMediaUrl(driverFrame.imageUrl, driverFrame.at) : ""}
+          cabinStill={cabinFrame?.imageUrl ? bustMediaUrl(cabinFrame.imageUrl, cabinFrame.at) : ""}
+          driverCaption={driverCaption}
+          cabinCaption={cabinCaption}
+          emptyLabel="Cameras offline"
+        />
       </View>
     );
   }
+
+  const driverStill = driverFrame?.imageUrl ? bustMediaUrl(driverFrame.imageUrl, driverFrame.at) : "";
+  const cabinStill = cabinFrame?.imageUrl ? bustMediaUrl(cabinFrame.imageUrl, cabinFrame.at) : "";
 
   return (
     <View style={styles.wrap}>
@@ -344,6 +425,19 @@ export function CabinWatchPlayer({
           }
         }}
       />
+      {!streaming && (driverStill || cabinStill) ? (
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <FramePair
+            showDriver={showDriver}
+            showCabin={showCabin}
+            driverStill={driverStill}
+            cabinStill={cabinStill}
+            driverCaption={driverCaption}
+            cabinCaption={cabinCaption}
+            emptyLabel="Waiting for the live picture"
+          />
+        </View>
+      ) : null}
       {playerNote && !streaming ? (
         <View style={styles.note} pointerEvents="none">
           <AppText variant="caption" style={{ color: "#F5F6F7" }}>

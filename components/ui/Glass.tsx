@@ -78,14 +78,20 @@ export function Glass({
   return (
     <View style={[styles.host, style]}>
       <View style={styles.shell}>
-        <BlurView intensity={blurIntensity} tint={colors.blurTint} style={StyleSheet.absoluteFill} />
+        <BlurView
+          pointerEvents="none"
+          intensity={blurIntensity}
+          tint={colors.blurTint}
+          style={StyleSheet.absoluteFill}
+        />
         <LinearGradient
+          pointerEvents="none"
           colors={[...colors.cardGradient]}
           start={{ x: 0.15, y: 0 }}
           end={{ x: 0.85, y: 1 }}
           style={StyleSheet.absoluteFill}
         />
-        <View style={[StyleSheet.absoluteFill, styles.tint]} />
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.tint]} />
         <View style={[styles.content, padded && styles.padded]}>{children}</View>
       </View>
     </View>

@@ -27,12 +27,11 @@ export default function TabLayout() {
       }}
     >
       <Tabs.Screen name="index" options={{ title: "Home" }} />
-      <Tabs.Screen name="code" options={{ title: "Code", href: guardian ? null : undefined }} />
-      <Tabs.Screen name="cabin" options={{ title: "Monitor", href: guardian ? undefined : null }} />
       <Tabs.Screen name="alerts" options={{ title: "Alerts", href: guardian ? undefined : null }} />
-      <Tabs.Screen name="trips" options={{ title: "History" }} />
-      <Tabs.Screen name="guardians" options={{ title: "Family", href: guardian ? undefined : null }} />
-      <Tabs.Screen name="profile" options={{ title: "Profile", href: guardian ? null : undefined }} />
+      <Tabs.Screen name="trips" options={{ title: "Rides", href: guardian ? null : undefined }} />
+      <Tabs.Screen name="guardians" options={{ title: guardian ? "People" : "Guardians" }} />
+      <Tabs.Screen name="profile" options={{ title: "You" }} />
+      <Tabs.Screen name="code" options={{ title: "Code", href: null }} />
     </Tabs>
   );
 }

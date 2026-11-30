@@ -98,7 +98,7 @@ export function LiveStill({
           style={styles.image}
           contentFit={embedded ? "contain" : "cover"}
           transition={120}
-          cachePolicy="none"
+          cachePolicy="memory-disk"
           recyclingKey={`${uri}-${reloadToken ?? frame?.at ?? 0}`}
           onError={() => setFailed(true)}
           onLoad={() => setFailed(false)}

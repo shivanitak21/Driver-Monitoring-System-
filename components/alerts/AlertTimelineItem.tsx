@@ -1,10 +1,23 @@
+import type { ComponentType } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { AppText } from "@/components/ui/AppText";
-import { statusColor } from "@/components/ui/ScoreRing";
+import {
+  Bell,
+  Car,
+  Check,
+  Eye,
+  Phone,
+  Play,
+  Route,
+  Spark,
+  Users,
+  type IconProps,
+} from "@/components/ui/icons";
+import { elevation } from "@/constants/theme";
 import { useTheme } from "@/providers/ThemeProvider";
-import type { SafetyAlert } from "@/types/domain";
-import { alertDescription, cameraLabel } from "@/utils/alerts";
+import type { AlertKind, SafetyAlert, Severity } from "@/types/domain";
+import { alertDescription, cameraLabel, hasAlertClip } from "@/utils/alerts";
 import { selectionFeedback } from "@/utils/haptics";
 
 type Props = {
@@ -15,139 +28,158 @@ type Props = {
   onEvidence?: () => void;
 };
 
+const KIND_ICON: Record<AlertKind, ComponentType<IconProps>> = {
+  distraction: Phone,
+  drowsiness: Eye,
+  sos: Bell,
+  seat_occupancy: Users,
+  suspicious_activity: Spark,
+  harsh_braking: Car,
+  route_deviation: Route,
+};
+
+function severityWord(severity: Severity) {
+  return severity.charAt(0).toUpperCase() + severity.slice(1);
+}
+
 export function AlertTimelineItem({ alert, timeLabel, showLine: _showLine, onAcknowledge, onEvidence }: Props) {
   const { colors } = useTheme();
-  const color = statusColor(
-    colors,
-    alert.severity === "critical" || alert.severity === "high"
-      ? "emergency"
-      : alert.severity === "medium"
-        ? "caution"
-        : "safe",
-  );
-
+  const urgent = alert.severity === "critical" || alert.severity === "high";
+  const caution = alert.severity === "medium";
+  const tone = urgent ? colors.danger : caution ? colors.amber : colors.inkMuted;
+  const well = urgent ? "rgba(226,59,50,0.12)" : caution ? colors.amberSoft : colors.bgSoft;
+  const Icon = KIND_ICON[alert.kind] ?? Bell;
   const channel = cameraLabel(alert.channel);
   const description = alertDescription(alert);
-  const meta = [
-    alert.severity,
-    alert.kind.replace(/_/g, " "),
-    channel,
-    alert.origin,
-    alert.confidence != null ? `${Math.round(alert.confidence * 100)}%` : null,
-    alert.clipId ? `clip ${alert.clipId}` : null,
-    alert.acknowledged ? "acknowledged" : "open",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const clipReady = hasAlertClip(alert);
 
   return (
-    <View style={styles.wrap} testID={`alert-${alert.kind}`}>
-        <View style={[styles.card, alert.acknowledged && styles.acked]}>
-          <View style={styles.head}>
-            <View style={[styles.dot, { backgroundColor: color }]} />
-            <AppText variant="strong" numberOfLines={1} style={styles.title}>
-              {alert.title}
-            </AppText>
-            <AppText variant="caption">{timeLabel}</AppText>
-          </View>
-          <AppText variant="caption" style={styles.desc}>
-            {description}
-          </AppText>
-          <AppText variant="caption" numberOfLines={2} style={{ color: colors.inkFaint }}>
-            {meta}
-          </AppText>
-          {alert.detail?.trim() && alert.locationLabel?.trim() ? (
-            <AppText variant="caption">{alert.locationLabel}</AppText>
-          ) : null}
-          <View style={styles.actions}>
-            {onEvidence ? (
-              <Pressable
-                onPress={() => {
-                  void selectionFeedback();
-                  onEvidence();
-                }}
-                accessibilityRole="button"
-                hitSlop={8}
-                style={[styles.actionBtn, { backgroundColor: colors.bgSoft }]}
-              >
-                <AppText variant="caption" style={{ color: colors.ink }}>
-                  Clip
-                </AppText>
-              </Pressable>
-            ) : (
-              <AppText variant="caption" style={{ color: colors.inkMuted }}>
-                Clip on the way
-              </AppText>
-            )}
-            {onAcknowledge ? (
-              <Pressable
-                disabled={alert.acknowledged}
-                onPress={() => {
-                  void selectionFeedback();
-                  onAcknowledge();
-                }}
-                accessibilityRole="button"
-                hitSlop={8}
-                style={[
-                  styles.actionBtn,
-                  {
-                    backgroundColor: colors.bgSoft,
-                  },
-                ]}
-              >
-                <AppText
-                  variant="caption"
-                  style={{ color: alert.acknowledged ? colors.inkFaint : colors.ink }}
-                >
-                  {alert.acknowledged ? "Done" : "Ack"}
-                </AppText>
-              </Pressable>
-            ) : (
-              <View />
-            )}
-          </View>
+    <View
+      testID={`alert-${alert.kind}`}
+      style={[
+        styles.card,
+        elevation.soft,
+        { backgroundColor: colors.bgRaised, shadowColor: colors.shadow, opacity: alert.acknowledged ? 0.78 : 1 },
+      ]}
+    >
+      <View style={styles.head}>
+        <View style={[styles.well, { backgroundColor: well }]}>
+          <Icon size={18} color={tone} strokeWidth={1.8} />
         </View>
+        <View style={styles.titleBlock}>
+          <AppText variant="strong" numberOfLines={2}>
+            {alert.title}
+          </AppText>
+          <AppText variant="caption">
+            {timeLabel}
+            {channel ? ` · ${channel}` : ""}
+          </AppText>
+        </View>
+      </View>
+
+      <AppText variant="body" style={{ color: colors.ink }}>
+        {description}
+      </AppText>
+
+      <View style={styles.chips}>
+        <Chip label={severityWord(alert.severity)} color={tone} background={well} />
+        <Chip
+          label={alert.acknowledged ? "Acknowledged" : "Open"}
+          color={alert.acknowledged ? colors.lime : colors.ink}
+          background={alert.acknowledged ? colors.limeSoft : colors.bgSoft}
+        />
+        <Chip
+          label={clipReady ? "Clip ready" : "Clip on the way"}
+          color={clipReady ? colors.accent : colors.inkMuted}
+          background={clipReady ? colors.accentSoft : colors.bgSoft}
+        />
+      </View>
+
+      {alert.confidence != null && Number.isFinite(alert.confidence) ? (
+        <AppText variant="caption">
+          Model confidence {Math.round(alert.confidence * 100)}%
+        </AppText>
+      ) : null}
+
+      {!alert.acknowledged && onAcknowledge ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Acknowledge"
+          onPress={() => {
+            void selectionFeedback();
+            onAcknowledge();
+          }}
+          style={[styles.primary, { backgroundColor: colors.primary }]}
+        >
+          <Check size={16} color={colors.onPrimary} strokeWidth={2.2} />
+          <AppText variant="strong" style={{ color: colors.onPrimary }}>
+            Acknowledge
+          </AppText>
+        </Pressable>
+      ) : null}
+
+      {onEvidence ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Play clip"
+          onPress={() => {
+            void selectionFeedback();
+            onEvidence();
+          }}
+          style={[styles.secondary, { backgroundColor: colors.accentSoft }]}
+        >
+          <Play size={14} color={colors.accent} strokeWidth={1.8} />
+          <AppText variant="strong" style={{ color: colors.accent }}>
+            Play clip
+          </AppText>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function Chip({ label, color, background }: { label: string; color: string; background: string }) {
+  return (
+    <View style={[styles.chip, { backgroundColor: background }]}>
+      <AppText variant="caption" style={{ color, fontSize: 12 }}>
+        {label}
+      </AppText>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: {},
   card: {
-    paddingHorizontal: 16,
+    borderRadius: 22,
+    paddingHorizontal: 14,
     paddingVertical: 14,
-    gap: 6,
-  },
-  acked: {
-    opacity: 0.72,
-  },
-  head: {
-    flexDirection: "row",
-    alignItems: "center",
     gap: 10,
   },
-  dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  title: {
-    flex: 1,
-  },
-  desc: {
-    paddingLeft: 18,
-  },
-  actions: {
-    marginTop: 6,
-    flexDirection: "row",
-    justifyContent: "space-between",
+  head: { flexDirection: "row", alignItems: "center", gap: 12 },
+  well: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
     alignItems: "center",
-    gap: 8,
-    paddingLeft: 18,
+    justifyContent: "center",
   },
-  actionBtn: {
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+  titleBlock: { flex: 1, gap: 2 },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  chip: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4 },
+  primary: {
+    minHeight: 46,
+    borderRadius: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  secondary: {
+    minHeight: 44,
+    borderRadius: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
   },
 });

@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { ChevronLeft } from "@/components/ui/icons";
-import { router } from "expo-router";
+import { closeScreen } from "@/utils/navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useDockOffset } from "@/components/layout/DockTabBar";
@@ -80,7 +80,7 @@ export function Page({
           {back ? (
             <Pressable
               accessibilityLabel="Go back"
-              onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
+              onPress={() => closeScreen("/")}
               style={styles.backHit}
               hitSlop={8}
             >

@@ -1,31 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
+import { useEffect, useMemo } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
 import { router } from "expo-router";
-import { Navigation } from "@/components/ui/icons";
 
 import { Page } from "@/components/layout/Page";
 import { MapErrorBoundary } from "@/components/map/MapErrorBoundary";
 import { RideMap } from "@/components/map/RideMap";
-import { LiveStill } from "@/components/media/LiveStill";
-import { PassengerStrip } from "@/components/people/PassengerStrip";
+import { cameraReading, readingTone } from "@/components/media/StreamReading";
+import { Monogram } from "@/components/people/Monogram";
 import { ApiStatusBanner } from "@/components/system/ApiStatusBanner";
 import { StatusChip } from "@/components/system/StatusChip";
 import { AppText } from "@/components/ui/AppText";
 import { Button } from "@/components/ui/Button";
+import { Bell, ChevronRight, Spark } from "@/components/ui/icons";
+import { ScoreRing } from "@/components/ui/ScoreRing";
 import { ScreenState } from "@/components/ui/ScreenState";
-import { clock } from "@/constants/format";
-import { formatSpeed, liveMapGeometry } from "@/constants/liveMap";
+import { rideDate, timeAgo } from "@/constants/format";
+import { driverStateLabel, formatSpeed, liveMapGeometry } from "@/constants/liveMap";
+import { elevation } from "@/constants/theme";
+import { rideDuration } from "@/features/home/people";
 import { useLiveApiRefresh } from "@/hooks/useLiveApiRefresh";
 import { useTheme } from "@/providers/ThemeProvider";
 import { useRideStore } from "@/stores/useRideStore";
-import { alertDescription } from "@/utils/alerts";
-import { familyPeople, presenceOf, presenceTone, rideDuration, type FamilyPerson } from "@/features/home/people";
+import { useSessionStore } from "@/stores/useSessionStore";
+import { historyTripKey, type HistoryRide } from "@/types/domain";
+import { selectionFeedback } from "@/utils/haptics";
+
+function openRide(trip: HistoryRide) {
+  const qs = trip.startedAt != null ? `?startedAt=${encodeURIComponent(String(trip.startedAt))}` : "";
+  router.push(`/trip/${trip.id}${qs}`);
+}
 
 export function GuardianHome() {
   useLiveApiRefresh("all");
   const { colors } = useTheme();
-  const { height: windowHeight } = useWindowDimensions();
-  const mapHeight = Math.min(560, Math.max(420, Math.round(windowHeight * 0.52)));
+  const firstName = (useSessionStore((state) => state.session?.name) || "there").split(" ")[0];
   const passengers = useRideStore((state) => state.passengers);
   const history = useRideStore((state) => state.history);
   const tripId = useRideStore((state) => state.tripId);
@@ -34,278 +42,268 @@ export function GuardianHome() {
   const refreshAll = useRideStore((state) => state.refreshAll);
   const refreshing = useRideStore((state) => state.refreshing);
   const booting = useRideStore((state) => state.booting);
-  const publisherOnline = useRideStore((state) => state.publisherOnline);
   const deviceState = useRideStore((state) => state.deviceState);
   const safetyStatus = useRideStore((state) => state.safetyStatus);
+  const driverState = useRideStore((state) => state.driverState);
   const rideStatus = useRideStore((state) => state.rideStatus);
   const startedAt = useRideStore((state) => state.startedAt);
-  const driverName = useRideStore((state) => state.driverName);
   const position = useRideStore((state) => state.position);
   const positionFromApi = useRideStore((state) => state.positionFromApi);
   const heading = useRideStore((state) => state.heading);
   const trail = useRideStore((state) => state.trail);
   const route = useRideStore((state) => state.route);
-  const frameCms = useRideStore((state) => state.frameCms);
-  const frameDms = useRideStore((state) => state.frameDms);
-  const refreshFrames = useRideStore((state) => state.refreshFrames);
-  const refreshAlerts = useRideStore((state) => state.refreshAlerts);
-  const alerts = useRideStore((state) => state.alerts);
   const speedKmh = useRideStore((state) => state.speedKmh);
-  const deviceId = useRideStore((state) => state.deviceId);
-  const passengerName = useRideStore((state) => state.passengerName);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [follow, setFollow] = useState(true);
-  const [rideOpen, setRideOpen] = useState(false);
-  const [pageScroll, setPageScroll] = useState(true);
-  const pickedByHand = useRef(false);
+  const alerts = useRideStore((state) => state.alerts);
+  const analysis = useRideStore((state) => state.analysis);
 
-  const people = useMemo(() => familyPeople(passengers, history), [passengers, history]);
-  const selected = people.find((person) => person.id === selectedId) ?? people[0] ?? null;
-  const watching = Boolean(
-    selected?.trip &&
-      (selected.trip.id === tripId ||
-        selected.trip.id === rideId ||
-        selected.trip.rideId === rideId ||
-        selected.trip.rideId === tripId),
+  const active = useMemo(
+    () => history.find((trip) => trip.status === "active") ?? null,
+    [history],
   );
-  const presence = presenceOf(selected, {
-    tripId: watching ? selected?.trip?.id ?? tripId : null,
-    publisherOnline,
-    deviceState,
-    safetyStatus,
-    rideEnded: selected?.trip?.status === "ended" || (watching && rideStatus === "ended"),
-  });
-  const safety = watching ? safetyStatus : selected?.trip?.safetyStatus ?? null;
-  const active = watching && rideStatus !== "ended" && selected?.trip?.status === "active";
-  const live = presence === "Live";
+  const past = useMemo(
+    () => history.filter((trip) => trip.status !== "active"),
+    [history],
+  );
+  const watching = Boolean(
+    active &&
+      (active.id === tripId || active.id === rideId || active.rideId === rideId || active.rideId === tripId),
+  );
 
   useEffect(() => {
-    if (people.length === 0 || pickedByHand.current) return;
-    const activePerson = people.find((person) => person.trip?.status === "active") ?? people[0];
-    if (!activePerson || activePerson.id === selectedId) return;
-    setSelectedId(activePerson.id);
-    if (activePerson.trip?.status === "active" && activePerson.trip.id !== tripId) {
-      void openTrip(activePerson.trip.id).catch(() => undefined);
-    }
-  }, [people, selectedId, tripId, openTrip]);
-
-  useEffect(() => {
-    if (!watching || rideStatus === "ended") return;
-    void refreshAlerts("all").catch(() => undefined);
-    const id = setInterval(() => {
-      void refreshAlerts("all").catch(() => undefined);
-    }, 4000);
-    return () => clearInterval(id);
-  }, [refreshAlerts, rideStatus, watching]);
-
-  useEffect(() => {
-    if (!active) return;
-    void refreshFrames();
-    const id = setInterval(() => {
-      void refreshFrames();
-    }, 4000);
-    return () => clearInterval(id);
-  }, [active, refreshFrames]);
-
-  const choose = (person: FamilyPerson) => {
-    pickedByHand.current = true;
-    setSelectedId(person.id);
-    if (person.trip && person.trip.id !== tripId) void openTrip(person.trip.id).catch(() => undefined);
-  };
+    if (!active || active.id === tripId) return;
+    void openTrip(active.id).catch(() => undefined);
+  }, [active, openTrip, tripId]);
 
   const mapPosition =
     watching && positionFromApi && Number.isFinite(position.latitude) && Number.isFinite(position.longitude)
       ? position
       : null;
   const geo = mapPosition ? liveMapGeometry(mapPosition, route.length > 1 ? route : trail) : null;
-  const duration = rideDuration(
-    watching ? startedAt : selected?.trip?.startedAt ?? null,
-    watching && rideStatus === "ended" ? Date.now() : selected?.trip?.endedAt ?? null,
+  const live = watching && rideStatus !== "ended" && deviceState === "online";
+  const safety = watching ? safetyStatus : active?.safetyStatus ?? "safe";
+  const openAlerts = useMemo(
+    () => alerts.filter((alert) => !alert.acknowledged).sort((a, b) => b.at - a.at),
+    [alerts],
   );
+  const sceneLine = useMemo(() => {
+    const sides = [
+      { text: cameraReading(analysis?.dms), tone: readingTone(analysis?.dms), where: "Driver" },
+      { text: cameraReading(analysis?.cms), tone: readingTone(analysis?.cms), where: "Cabin" },
+    ].filter((side): side is { text: string; tone: ReturnType<typeof readingTone>; where: string } => Boolean(side.text));
+    const rank = { danger: 3, caution: 2, ok: 1, plain: 0 };
+    sides.sort((a, b) => rank[b.tone] - rank[a.tone]);
+    const lead = sides[0];
+    return lead ? `${lead.where}: ${lead.text}` : null;
+  }, [analysis]);
 
   return (
     <Page
       title="Home"
-      subtitle={selected ? selected.name : "Family rides"}
+      subtitle={firstName}
       refreshing={refreshing}
       onRefresh={() => void refreshAll().catch(() => undefined)}
-      scrollEnabled={pageScroll}
     >
       <ApiStatusBanner onRetry={() => void refreshAll().catch(() => undefined)} />
-      {booting && people.length === 0 ? <ScreenState kind="loading" title="Loading your family" /> : null}
-      {!booting && people.length === 0 ? (
+
+      {passengers.length > 0 ? (
+        <Pressable
+          onPress={() => {
+            void selectionFeedback();
+            router.push("/guardians");
+          }}
+          style={[styles.banner, { backgroundColor: colors.accentSoft }]}
+        >
+          <AppText variant="caption" style={{ color: colors.accent, flex: 1 }}>
+            Linked to {passengers.length} {passengers.length === 1 ? "passenger" : "passengers"} by your phone number.
+          </AppText>
+          <ChevronRight size={16} color={colors.accent} strokeWidth={2} />
+        </Pressable>
+      ) : null}
+
+      {booting && history.length === 0 ? <ScreenState kind="loading" title="Loading rides" /> : null}
+
+      {!booting && history.length === 0 ? (
         <ScreenState
           kind="empty"
-          title="No one to follow yet"
+          title="No trips yet"
           body="Ask your passenger to add this number in their app."
         />
       ) : null}
 
-      <PassengerStrip people={people} selectedId={selected?.id ?? null} onSelect={choose} />
-
-      {selected ? (
-        <View style={styles.stack}>
-          <View style={[styles.card, cardShadow(colors.shadow), { backgroundColor: colors.bgRaised }]}>
-            <View style={styles.row}>
-              <StatusChip label={presence} tone={presenceTone(presence, safety)} />
-              {safety === "emergency" ? <StatusChip label="Needs attention" tone="danger" /> : null}
-              {safety === "caution" ? <StatusChip label="Check in" tone="warn" /> : null}
-            </View>
-            <AppText variant="title" style={{ fontSize: 22, lineHeight: 28 }}>
-              {active ? "On a ride" : selected.trip ? "Last ride" : "No ride yet"}
-            </AppText>
-            <AppText variant="body" style={{ color: colors.inkMuted }}>
-              {duration === "—" ? "Duration appears when a ride starts." : active ? `${duration} so far` : duration}
-              {driverName ? ` · ${driverName}` : ""}
-            </AppText>
-            {live ? (
-              <AppText variant="caption" style={{ color: colors.lime }}>
-                Cabin camera is live.
-              </AppText>
-            ) : null}
-          </View>
-
-          {active ? (
-            <View style={[styles.still, { backgroundColor: colors.bgRaised }]}>
-              <LiveStill frame={frameCms ?? frameDms} label={frameCms ? "Cabin" : "Driver"} height={220} reloadToken={frameCms?.at ?? frameDms?.at} />
-              <View style={styles.stillAction}>
-                <Button label="Live monitor" onPress={() => router.push("/cabin")} />
-              </View>
-            </View>
-          ) : null}
-
-          {mapPosition && geo ? (
-            <View
-              style={[styles.map, cardShadow(colors.shadow), { backgroundColor: colors.mapBg, height: mapHeight }]}
-              onTouchStart={() => setPageScroll(false)}
-              onTouchEnd={() => setPageScroll(true)}
-              onTouchCancel={() => setPageScroll(true)}
-            >
-              <View style={styles.mapFill}>
+      {active ? (
+        <View style={styles.block}>
+          <AppText variant="label" style={[styles.kicker, { color: colors.inkFaint }]}>
+            Now
+          </AppText>
+          <View style={[styles.now, elevation.card, { backgroundColor: colors.bgRaised, shadowColor: colors.shadow }]}>
+            {geo && mapPosition ? (
+              <View style={[styles.map, { backgroundColor: colors.mapBg }]}>
                 <MapErrorBoundary>
                   <RideMap
                     route={geo.route}
                     trail={geo.trail}
                     position={mapPosition}
                     heading={heading}
-                    follow={follow}
+                    destination={geo.destination}
+                    origin={geo.origin}
+                    follow={false}
                     deviceFix={null}
-                    onPan={() => setFollow(false)}
-                    onPressVehicle={() => setRideOpen(true)}
+                    onPan={() => undefined}
+                    onPressVehicle={() => openRide(active)}
                   />
                 </MapErrorBoundary>
               </View>
-            </View>
-          ) : (
-            <View style={[styles.quiet, { backgroundColor: colors.bgRaised }]}>
-              <AppText variant="strong">Location</AppText>
-              <AppText variant="body" style={{ color: colors.inkMuted }}>
-                {active ? "Waiting for the first location from this ride." : "Location shows while they are on a ride."}
-              </AppText>
-            </View>
-          )}
-
-          {watching ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Ride and vehicle details"
-              onPress={() => setRideOpen((open) => !open)}
-              style={[styles.navRow, { backgroundColor: colors.bgRaised }]}
-            >
-              <Navigation size={18} color={colors.ink} strokeWidth={1.75} />
-              <AppText variant="strong">Ride and vehicle</AppText>
-            </Pressable>
-          ) : null}
-
-          {rideOpen && watching ? (
-            <View style={[styles.card, { backgroundColor: colors.bgRaised }]}>
-              <View style={styles.row}>
-                <AppText variant="strong">Ride and vehicle</AppText>
-                <Pressable onPress={() => setRideOpen(false)} hitSlop={8}>
-                  <AppText variant="caption">Close</AppText>
-                </Pressable>
+            ) : null}
+            <View style={styles.nowBody}>
+              <View style={styles.person}>
+                <Monogram name={active.passenger || "Passenger"} size={46} />
+                <View style={styles.flex}>
+                  <AppText variant="strong">{active.passenger || "Passenger"}</AppText>
+                  <AppText variant="caption" style={{ color: colors.inkMuted }}>
+                    On a ride · {rideDuration(watching ? startedAt : active.startedAt, null)} so far
+                    {watching && speedKmh != null ? ` · ${formatSpeed(speedKmh)}` : ""}
+                  </AppText>
+                </View>
+                <StatusChip label={live ? "Live" : "On ride"} tone={safety === "emergency" ? "danger" : "ok"} />
               </View>
-              <AppText variant="title" style={{ fontSize: 22, lineHeight: 28 }}>
-                {passengerName || selected?.name || "Passenger"}
-              </AppText>
-              <AppText variant="body" style={{ color: colors.inkMuted }}>
-                {active ? "On a ride" : "Last ride"}
-                {duration !== "—" ? ` · ${duration}` : ""}
-                {driverName ? ` · ${driverName}` : ""}
-              </AppText>
-              <AppText variant="body" style={{ color: colors.inkMuted }}>
-                {formatSpeed(speedKmh)}
-                {deviceState ? ` · ${deviceState === "online" ? "Online" : deviceState}` : ""}
-                {deviceId ? ` · ${deviceId}` : ""}
-              </AppText>
-              {deviceId ? (
-                <Button label="Vehicle details" tone="ghost" onPress={() => router.push(`/vehicle/${deviceId}`)} />
+              <View style={styles.chips}>
+                <StatusChip
+                  label={safety === "safe" ? "Safe" : safety === "caution" ? "Caution" : "Emergency"}
+                  tone={safety === "emergency" ? "danger" : safety === "caution" ? "warn" : "ok"}
+                />
+                {watching ? (
+                  <StatusChip
+                    label={driverStateLabel(driverState)}
+                    tone={driverState === "attentive" ? "ok" : driverState === "unavailable" ? "muted" : "warn"}
+                  />
+                ) : null}
+                <StatusChip
+                  label={watching && deviceState === "online" ? "Online" : "Offline"}
+                  tone={watching && deviceState === "online" ? "ok" : "muted"}
+                />
+              </View>
+              {watching && sceneLine ? (
+                <View style={[styles.scene, { backgroundColor: colors.bgSoft }]}>
+                  <Spark size={14} color={colors.accent} strokeWidth={1.8} />
+                  <AppText variant="caption" style={{ color: colors.ink, flex: 1 }}>
+                    {sceneLine}
+                  </AppText>
+                </View>
               ) : null}
-            </View>
-          ) : null}
-
-          <View style={[styles.card, { backgroundColor: colors.bgRaised }]}>
-            <View style={styles.row}>
-              <AppText variant="strong">Safety</AppText>
-              <Pressable onPress={() => router.push("/alerts")}>
-                <AppText variant="caption" style={{ color: colors.ink }}>
-                  See all
-                </AppText>
-              </Pressable>
-            </View>
-            {alerts.length > 0 ? (
-              alerts.slice(0, 3).map((alert) => (
-                <Pressable key={alert.id} onPress={() => router.push(`/evidence/${alert.id}`)} style={styles.alert}>
-                  <View style={[styles.dot, { backgroundColor: alert.severity === "critical" || alert.severity === "high" ? colors.danger : alert.severity === "medium" ? colors.amber : colors.lime }]} />
+              {watching && openAlerts[0] ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void selectionFeedback();
+                    router.push("/alerts");
+                  }}
+                  style={[styles.alertRow, { backgroundColor: "rgba(226,59,50,0.08)" }]}
+                >
+                  <Bell size={16} color={colors.danger} strokeWidth={1.8} />
                   <View style={styles.flex}>
-                    <AppText variant="strong" numberOfLines={2}>
-                      {alertDescription(alert)}
+                    <AppText variant="strong" numberOfLines={1}>
+                      {openAlerts[0].title}
                     </AppText>
-                    <AppText variant="caption">{clock(alert.at)}</AppText>
+                    <AppText variant="caption">
+                      {openAlerts.length} open · {timeAgo(openAlerts[0].at)}
+                    </AppText>
                   </View>
+                  <ChevronRight size={16} color={colors.danger} strokeWidth={2} />
                 </Pressable>
-              ))
-            ) : (
-              <AppText variant="body" style={{ color: colors.inkMuted }}>
-                {active ? "No safety alerts on this ride." : "Alerts appear when someone is on a ride."}
-              </AppText>
-            )}
+              ) : null}
+              <Button label="Open ride" onPress={() => openRide(active)} />
+            </View>
           </View>
+        </View>
+      ) : null}
 
+      {past.length > 0 ? (
+        <View style={styles.block}>
+          <AppText variant="label" style={[styles.kicker, { color: colors.inkFaint }]}>
+            Rides
+          </AppText>
+          <View style={[styles.list, { backgroundColor: colors.bgRaised }]}>
+            {past.map((trip, index) => (
+              <Pressable
+                key={historyTripKey(trip)}
+                onPress={() => {
+                  void selectionFeedback();
+                  openRide(trip);
+                }}
+                style={[
+                  styles.row,
+                  index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
+                ]}
+              >
+                <Monogram name={trip.passenger || "Passenger"} size={40} />
+                <View style={styles.flex}>
+                  <AppText variant="strong">{trip.passenger || "Passenger"}</AppText>
+                  <AppText variant="caption" style={{ color: colors.inkMuted }}>
+                    {trip.startedAt ? rideDate(trip.startedAt) : "Ride"} · ended
+                  </AppText>
+                  <View style={styles.chips}>
+                    <StatusChip
+                      label={trip.safetyStatus === "safe" ? "Safe" : trip.safetyStatus === "caution" ? "Caution" : "Emergency"}
+                      tone={trip.safetyStatus === "emergency" ? "danger" : trip.safetyStatus === "caution" ? "warn" : "ok"}
+                    />
+                    <AppText variant="caption" style={{ color: colors.inkMuted }}>
+                      {trip.alertCount} {trip.alertCount === 1 ? "alert" : "alerts"}
+                    </AppText>
+                  </View>
+                </View>
+                <ScoreRing index={trip.score} status={trip.safetyStatus} size={44} />
+                <ChevronRight size={16} color={colors.inkFaint} strokeWidth={2} />
+              </Pressable>
+            ))}
+          </View>
         </View>
       ) : null}
     </Page>
   );
 }
 
-function cardShadow(color: string) {
-  return {
-    shadowColor: color,
-    shadowOpacity: 0.12,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 3,
-  };
-}
-
 const styles = StyleSheet.create({
-  stack: { gap: 14, marginTop: 8 },
-  card: { borderRadius: 22, padding: 16, gap: 8 },
-  row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  map: { borderRadius: 22, overflow: "hidden" },
-  mapFill: { flex: 1 },
-  quiet: { borderRadius: 22, padding: 16, gap: 6 },
-  still: { borderRadius: 22, overflow: "hidden" },
-  stillAction: { padding: 12 },
-  navRow: {
-    minHeight: 52,
-    borderRadius: 22,
-    paddingHorizontal: 16,
+  banner: {
+    minHeight: 44,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 18,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  block: { marginBottom: 22, gap: 8 },
+  kicker: { marginLeft: 4, letterSpacing: 0.4, textTransform: "uppercase", fontSize: 12 },
+  now: { borderRadius: 22, overflow: "hidden" },
+  map: { height: 168 },
+  nowBody: { padding: 14, gap: 12 },
+  person: { flexDirection: "row", alignItems: "center", gap: 12 },
+  flex: { flex: 1, gap: 3 },
+  chips: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
+  scene: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  alertRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
-  alert: { flexDirection: "row", gap: 10, alignItems: "flex-start", paddingVertical: 6 },
-  dot: { width: 8, height: 8, borderRadius: 4, marginTop: 7 },
-  flex: { flex: 1, gap: 2 },
+  list: { borderRadius: 22, overflow: "hidden" },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    minHeight: 76,
+  },
 });

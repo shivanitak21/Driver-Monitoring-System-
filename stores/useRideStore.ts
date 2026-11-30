@@ -1189,7 +1189,8 @@ export const useRideStore = create<RideState>()(
         });
       },
       startWatch: async () => {
-        if (!services.api || !get().tripId) return;
+        if (!services.api) throw new Error("The phone is not connected to the API.");
+        if (!get().tripId || !get().rideId) throw new Error("Open a ride before watching the cabin.");
         if (useSessionStore.getState().session?.role !== "guardian") {
           throw new Error("Only a guardian can watch the cabin.");
         }

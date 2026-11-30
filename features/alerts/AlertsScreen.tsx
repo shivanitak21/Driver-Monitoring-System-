@@ -4,14 +4,15 @@ import { router } from "expo-router";
 
 import { AlertTimelineItem } from "@/components/alerts/AlertTimelineItem";
 import { Page } from "@/components/layout/Page";
+import { Monogram } from "@/components/people/Monogram";
 import { ApiStatusBanner } from "@/components/system/ApiStatusBanner";
 import { AppText } from "@/components/ui/AppText";
-import { InsetGroup } from "@/components/ui/InsetGroup";
 import { Glass } from "@/components/ui/Glass";
 import { ScreenState } from "@/components/ui/ScreenState";
 import { Segmented } from "@/components/ui/Segmented";
 import { useOffline } from "@/components/system/OfflineBanner";
 import { timeAgo } from "@/constants/format";
+import { hasAlertClip } from "@/utils/alerts";
 import type { AlertStatusFilter } from "@/services/api/types";
 import { useLiveApiRefresh } from "@/hooks/useLiveApiRefresh";
 import { useTheme } from "@/providers/ThemeProvider";
@@ -36,6 +37,7 @@ const channelFilters = [
 export function AlertsScreen() {
   useLiveApiRefresh("alerts");
   const alerts = useRideStore((state) => state.alerts);
+  const passengerName = useRideStore((state) => state.passengerName);
   const acknowledge = useRideStore((state) => state.acknowledge);
   const acknowledgeAll = useRideStore((state) => state.acknowledgeAll);
   const liveMode = useRideStore((state) => state.liveMode);
@@ -46,7 +48,7 @@ export function AlertsScreen() {
   const offline = useOffline();
   const { colors } = useTheme();
   const role = useSessionStore((state) => state.session?.role);
-  const canAck = role !== "passenger" || !liveMode;
+  const canAck = role === "guardian";
   const [filter, setFilter] = useState<AlertStatusFilter | "open">(liveMode ? "all" : "open");
   const [channel, setChannel] = useState<"all" | MediaChannel>("all");
   const [busy, setBusy] = useState(false);
@@ -74,10 +76,6 @@ export function AlertsScreen() {
     return [...filtered].sort((a, b) => b.at - a.at);
   }, [channel, filter, listed]);
 
-  useEffect(() => {
-    if (role === "passenger") router.replace("/");
-  }, [role]);
-
   const onRefresh = useCallback(() => {
     if (!liveMode) return;
     void refreshAlerts("all").catch(() => undefined);
@@ -91,14 +89,10 @@ export function AlertsScreen() {
     setChannel(id as "all" | MediaChannel);
   };
 
-  if (role === "passenger") return null;
-
   return (
     <Page
       title="Alerts"
-      subtitle={
-        openCount > 0 ? `${openCount} open` : listed.length > 0 ? `${listed.length} alerts` : "Nothing waiting"
-      }
+      subtitle={listed.length > 0 ? "This ride" : "Nothing waiting"}
       refreshing={refreshing}
       onRefresh={liveMode ? onRefresh : undefined}
       action={
@@ -146,6 +140,22 @@ export function AlertsScreen() {
         </AppText>
       ) : null}
 
+      {passengerName || openCount > 0 ? (
+        <View style={styles.who}>
+          {passengerName ? <Monogram name={passengerName} size={36} /> : null}
+          <AppText variant="body" style={{ color: colors.ink, flex: 1 }}>
+            {passengerName ? `${passengerName} · this ride` : "This ride"}
+          </AppText>
+          {openCount > 0 ? (
+            <AppText variant="strong" style={{ color: colors.danger }}>
+              {openCount} open
+            </AppText>
+          ) : (
+            <AppText variant="caption">{listed.length} logged</AppText>
+          )}
+        </View>
+      ) : null}
+
       <Glass variant="card" radius={20} style={{ marginBottom: 12 }}>
         <View style={styles.filterBlock}>
           <Segmented items={statusFilters} value={filter} onChange={onFilterChange} />
@@ -176,7 +186,7 @@ export function AlertsScreen() {
           }
         />
       ) : (
-        <InsetGroup>
+        <View style={styles.list}>
           {visible.map((alert, index) => (
             <AlertTimelineItem
               key={alert.id}
@@ -191,12 +201,10 @@ export function AlertsScreen() {
                     }
                   : undefined
               }
-              onEvidence={
-                alert.clipId ? () => router.push(`/evidence/${alert.id}`) : undefined
-              }
+              onEvidence={hasAlertClip(alert) ? () => router.push(`/evidence/${alert.id}`) : undefined}
             />
           ))}
-        </InsetGroup>
+        </View>
       )}
     </Page>
   );
@@ -205,7 +213,14 @@ export function AlertsScreen() {
 const styles = StyleSheet.create({
   offline: { marginBottom: 8 },
   banner: { marginBottom: 10 },
+  who: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 14,
+  },
   filterBlock: { padding: 10 },
+  list: { gap: 10 },
   clear: {
     borderRadius: 999,
     paddingHorizontal: 12,

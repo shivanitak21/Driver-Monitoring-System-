@@ -1,8 +1,9 @@
 import "react-native-gesture-handler";
 
 import { useCallback, useEffect, useState } from "react";
+import { BackHandler } from "react-native";
 import { useFonts } from "expo-font";
-import { Stack } from "expo-router";
+import { router, Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import * as Linking from "expo-linking";
 import { Sora_500Medium, Sora_600SemiBold } from "@expo-google-fonts/sora";
@@ -48,6 +49,17 @@ export default function RootLayout() {
     setUnauthorizedHandler(() => {
       useSessionStore.getState().clearSession();
     });
+  }, []);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (router.canDismiss()) {
+        router.dismiss();
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
   }, []);
 
   if (!loaded && !error) {
@@ -125,6 +137,10 @@ function AppFrame({
             >
               <Stack.Screen name="(tabs)" />
               <Stack.Screen name="trip/[id]" />
+              <Stack.Screen name="watch" options={{ animation: "fade", contentStyle: { backgroundColor: "#000" } }} />
+              <Stack.Screen name="cabin" options={{ animation: "fade", contentStyle: { backgroundColor: "#000" } }} />
+              <Stack.Screen name="snaps" />
+              <Stack.Screen name="recordings" />
               <Stack.Screen name="vehicle/[id]" />
               <Stack.Screen name="settings" />
               <Stack.Screen name="evidence/[id]" />

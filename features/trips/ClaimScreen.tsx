@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { StyleSheet, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 
 import { Page } from "@/components/layout/Page";
 import { AppText } from "@/components/ui/AppText";
@@ -20,8 +20,9 @@ export function ClaimScreen({ tab = false }: { tab?: boolean }) {
   const openTrip = useRideStore((state) => state.openTrip);
   const setJoinedTripId = useSessionStore((state) => state.setJoinedTripId);
   const refreshHistory = useRideStore((state) => state.refreshHistory);
+  const { scan } = useLocalSearchParams<{ scan?: string }>();
   const [permission, requestPermission] = useCameraPermissions();
-  const [scanning, setScanning] = useState(false);
+  const [scanning, setScanning] = useState(scan === "1");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -62,7 +63,7 @@ export function ClaimScreen({ tab = false }: { tab?: boolean }) {
       setJoinedTripId(claimed.tripId);
       await refreshHistory().catch(() => undefined);
       await openTrip(claimed.tripId);
-      router.replace("/");
+      router.replace(`/trip/${claimed.tripId}`);
     } catch (err) {
       setLocked(false);
       if (err instanceof ApiError && err.status === 404) {
@@ -80,6 +81,27 @@ export function ClaimScreen({ tab = false }: { tab?: boolean }) {
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (scan !== "1") return;
+    let alive = true;
+    void (async () => {
+      const current = permission?.granted;
+      if (current) {
+        setScanning(true);
+        return;
+      }
+      const result = await requestPermission();
+      if (!alive) return;
+      if (!result.granted) setError("Camera access is needed to scan the cab code.");
+      else setScanning(true);
+    })();
+    return () => {
+      alive = false;
+    };
+    // Ask once when this screen opens from Scan QR.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scan]);
 
   if (role === "guardian") {
     return (

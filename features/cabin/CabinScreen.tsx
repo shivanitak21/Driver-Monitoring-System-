@@ -1,196 +1,143 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { useEffect, useState } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
 import { router } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Page } from "@/components/layout/Page";
-import { CabinLibrary } from "@/components/media/CabinLibrary";
-import { CabinMediaBar } from "@/components/media/CabinMediaBar";
-import { SeatOccupancyGrid } from "@/components/safety/SeatOccupancyGrid";
-import { ApiStatusBanner } from "@/components/system/ApiStatusBanner";
-import { StatusChip } from "@/components/system/StatusChip";
+import { LiveStill } from "@/components/media/LiveStill";
+import { cameraReading } from "@/components/media/StreamReading";
 import { AppText } from "@/components/ui/AppText";
-import { IconButton } from "@/components/ui/Button";
-import { Settings } from "@/components/ui/icons";
-import { ScreenState } from "@/components/ui/ScreenState";
-import { driverStateLabel } from "@/constants/liveMap";
-import { useLiveApiRefresh } from "@/hooks/useLiveApiRefresh";
-import { useTheme } from "@/providers/ThemeProvider";
-import { services } from "@/services/createServices";
+import { ChevronLeft } from "@/components/ui/icons";
 import { useRideStore } from "@/stores/useRideStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { selectionFeedback } from "@/utils/haptics";
+import { closeScreen } from "@/utils/navigation";
 
-type Phase = "idle" | "loading" | "live" | "error";
+const INK = "#F5F5F7";
 
+const CAMERAS = [
+  { id: "both", label: "Both" },
+  { id: "dms", label: "Driver" },
+  { id: "cms", label: "Cabin" },
+] as const;
+
+/** JPEG frames from GET /frames/live. This screen does not open the live video room. */
 export function CabinScreen() {
-  useLiveApiRefresh("cabin");
-  const consent = useRideStore((state) => state.cabinConsent);
-  const setConsent = useRideStore((state) => state.setCabinConsent);
-  const fault = useRideStore((state) => state.feedFault);
-  const setFault = useRideStore((state) => state.setFeedFault);
-  const driverState = useRideStore((state) => state.driverState);
-  const seats = useRideStore((state) => state.seats);
-  const publisherOnline = useRideStore((state) => state.publisherOnline);
-  const deviceState = useRideStore((state) => state.deviceState);
-  const recordings = useRideStore((state) => state.recordings);
-  const snapshots = useRideStore((state) => state.snapshots);
-  const liveMode = useRideStore((state) => state.liveMode);
-  const refreshing = useRideStore((state) => state.refreshing);
-  const refreshCabin = useRideStore((state) => state.refreshCabin);
-  const refreshFrames = useRideStore((state) => state.refreshFrames);
-  const refreshAnalysis = useRideStore((state) => state.refreshAnalysis);
-  const refreshGuardians = useRideStore((state) => state.refreshGuardians);
-  const refreshRecordings = useRideStore((state) => state.refreshRecordings);
-  const refreshSnapshots = useRideStore((state) => state.refreshSnapshots);
-  const refreshAll = useRideStore((state) => state.refreshAll);
-  const rideStatus = useRideStore((state) => state.rideStatus);
+  const insets = useSafeAreaInsets();
   const role = useSessionStore((state) => state.session?.role);
-  const guardianMedia = !liveMode || role === "guardian";
-  const { colors } = useTheme();
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [note, setNote] = useState("");
-  const [frameTick, setFrameTick] = useState(0);
-
-  const refreshLive = useCallback(
-    () =>
-      Promise.all([
-        refreshCabin(),
-        guardianMedia ? refreshFrames() : Promise.resolve(),
-        refreshAnalysis(),
-        refreshGuardians().catch(() => undefined),
-        guardianMedia ? refreshRecordings().catch(() => undefined) : Promise.resolve(),
-        guardianMedia ? refreshSnapshots().catch(() => undefined) : Promise.resolve(),
-      ]),
-    [guardianMedia, refreshAnalysis, refreshCabin, refreshFrames, refreshGuardians, refreshRecordings, refreshSnapshots],
-  );
-
-  useEffect(() => {
-    if (!consent) {
-      setPhase("idle");
-      return;
-    }
-    let alive = true;
-    setPhase("loading");
-    const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          if (liveMode) {
-            await refreshLive();
-            if (alive) setFrameTick(Date.now());
-          } else {
-            await services.cabin.open({ camera: "cabin", fault });
-          }
-          if (!alive) return;
-          setPhase("live");
-        } catch (error) {
-          if (!alive) return;
-          setNote(error instanceof Error ? error.message : "Cabin feed failed");
-          setPhase("error");
-        }
-      })();
-    }, liveMode ? 120 : 800);
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [consent, fault, liveMode, refreshLive]);
-
-  useEffect(() => {
-    if (!liveMode || !consent || phase !== "live") return;
-    const id = setInterval(() => {
-      void Promise.all([
-        guardianMedia ? refreshFrames() : Promise.resolve(),
-        refreshAnalysis().catch(() => undefined),
-      ]).then(() => {
-        setFrameTick(Date.now());
-      });
-    }, 4000);
-    return () => clearInterval(id);
-  }, [consent, guardianMedia, liveMode, phase, refreshAnalysis, refreshFrames]);
-
-  const attentive = driverState === "attentive";
-  const styles = useMemo(
-    () =>
-      StyleSheet.create({
-        stack: { gap: 28 },
-        chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-      }),
-    [],
-  );
-
-  const onRefresh = () => {
-    void refreshLive();
-  };
+  const frameDms = useRideStore((state) => state.frameDms);
+  const frameCms = useRideStore((state) => state.frameCms);
+  const analysis = useRideStore((state) => state.analysis);
+  const refreshFrames = useRideStore((state) => state.refreshFrames);
+  const [layout, setLayout] = useState<(typeof CAMERAS)[number]["id"]>("both");
+  const [stageH, setStageH] = useState(420);
 
   useEffect(() => {
     if (role === "passenger") router.replace("/");
   }, [role]);
 
+  useEffect(() => {
+    if (role === "passenger") return;
+    void refreshFrames().catch(() => undefined);
+    const id = setInterval(() => {
+      void refreshFrames().catch(() => undefined);
+    }, 2000);
+    return () => clearInterval(id);
+  }, [refreshFrames, role]);
+
+  const showDriver = layout !== "cms";
+  const showCabin = layout !== "dms";
+  const paneH = showDriver && showCabin ? Math.max(140, Math.floor((stageH - 6) / 2)) : Math.max(220, stageH);
+
   if (role === "passenger") return null;
 
   return (
-    <Page
-      title="Live monitor"
-      subtitle="The ride you’re watching"
-      refreshing={refreshing}
-      onRefresh={liveMode ? onRefresh : undefined}
-      action={
-        <IconButton label="Settings" onPress={() => router.push("/settings")} glass={false}>
-          <Settings size={18} color={colors.ink} strokeWidth={1.75} />
-        </IconButton>
-      }
-    >
-      <View style={{ marginBottom: 10 }}>
-        <ApiStatusBanner onRetry={() => void refreshAll()} />
+    <View style={[styles.fill, { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 16) }]}>
+      <View style={styles.top}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => closeScreen("/")} style={styles.glassBtn}>
+          <ChevronLeft size={20} color={INK} strokeWidth={2.2} />
+        </Pressable>
+        <View style={styles.titleBlock}>
+          <AppText variant="strong" style={{ color: INK }}>
+            Photo
+          </AppText>
+          <AppText variant="caption" style={{ color: "rgba(245,245,247,0.62)" }}>
+            Latest frames
+          </AppText>
+        </View>
+        <View style={styles.glassBtn} />
       </View>
 
-      {!consent ? (
-        <ScreenState
-          kind="denied"
-          title="Cabin monitoring is off"
-          body="Allow cabin monitoring to see driver and cabin cameras."
-          actionLabel="Allow"
-          onAction={() => setConsent(true)}
-        />
-      ) : null}
+      <View style={styles.segment}>
+        {CAMERAS.map((item) => {
+          const selected = layout === item.id;
+          return (
+            <Pressable
+              key={item.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              onPress={() => {
+                void selectionFeedback();
+                setLayout(item.id);
+              }}
+              style={[styles.segmentItem, selected && styles.segmentOn]}
+            >
+              <AppText variant="caption" style={{ color: selected ? "#0A0A0C" : INK }}>
+                {item.label}
+              </AppText>
+            </Pressable>
+          );
+        })}
+      </View>
 
-      {consent && phase === "loading" ? <ScreenState kind="loading" title="Loading cabin" /> : null}
-
-      {consent && phase === "error" ? (
-        <ScreenState
-          kind="error"
-          title="Cabin failed"
-          body={note}
-          actionLabel="Retry"
-          onAction={() => {
-            setFault(false);
-            if (liveMode) onRefresh();
-          }}
-        />
-      ) : null}
-
-      {consent && phase === "live" ? (
-        <View style={styles.stack}>
-          {liveMode && guardianMedia ? <CabinMediaBar reloadToken={frameTick} /> : null}
-          {liveMode ? null : <ScreenState kind="empty" title="Cabin offline" />}
-
-          <View style={styles.chips}>
-            <StatusChip label={driverStateLabel(driverState)} tone={attentive ? "ok" : "danger"} />
-            {deviceState ? (
-              <StatusChip
-                label={deviceState === "online" ? "Online" : "Offline"}
-                tone={deviceState === "online" ? "ok" : "warn"}
-              />
-            ) : null}
-            <StatusChip label={publisherOnline ? "Cameras on" : "Cameras off"} tone={publisherOnline ? "ok" : "warn"} />
-          </View>
-
-          {guardianMedia ? <CabinLibrary recordings={recordings} snapshots={snapshots} /> : null}
-          <SeatOccupancyGrid seats={seats} awaitingWhenEmpty={liveMode} />
-          {rideStatus === "ended" ? (
-            <AppText variant="caption">This journey is over. You can still open alerts and clips.</AppText>
-          ) : null}
-        </View>
-      ) : null}
-    </Page>
+      <View
+        style={styles.stage}
+        onLayout={(event) => {
+          const next = Math.round(event.nativeEvent.layout.height);
+          if (next > 80 && next !== stageH) setStageH(next);
+        }}
+      >
+        {showDriver ? (
+          <LiveStill
+            frame={frameDms}
+            label="Driver"
+            height={paneH}
+            embedded
+            caption={cameraReading(analysis?.dms)}
+          />
+        ) : null}
+        {showCabin ? (
+          <LiveStill
+            frame={frameCms}
+            label="Cabin"
+            height={paneH}
+            embedded
+            caption={cameraReading(analysis?.cms)}
+          />
+        ) : null}
+      </View>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  fill: { flex: 1, backgroundColor: "#07080B", paddingHorizontal: 16, gap: 12 },
+  top: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  titleBlock: { alignItems: "center", gap: 1 },
+  glassBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.08)",
+  },
+  segment: {
+    flexDirection: "row",
+    padding: 3,
+    borderRadius: 999,
+    backgroundColor: "rgba(255,255,255,0.08)",
+  },
+  segmentItem: { flex: 1, minHeight: 34, borderRadius: 999, alignItems: "center", justifyContent: "center" },
+  segmentOn: { backgroundColor: INK },
+  stage: { flex: 1, borderRadius: 28, overflow: "hidden", backgroundColor: "#000", gap: 6 },
+});

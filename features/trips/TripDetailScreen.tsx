@@ -11,6 +11,7 @@ import { ScreenState } from "@/components/ui/ScreenState";
 import { StatusPill } from "@/components/ui/ScoreRing";
 import { clock, rideDate } from "@/constants/format";
 import { pastTrips } from "@/data/fleet";
+import { RideScreen } from "@/features/rides/RideScreen";
 import { useTheme } from "@/providers/ThemeProvider";
 import { services } from "@/services/createServices";
 import { useRideStore } from "@/stores/useRideStore";
@@ -39,10 +40,15 @@ export function TripDetailScreen() {
   const startedAtMs = startedAtParam && startedAtParam !== "" ? Number(startedAtParam) : null;
   const liveMode = useRideStore((state) => state.liveMode);
   const rideId = useRideStore((state) => state.rideId);
+  const tripId = useRideStore((state) => state.tripId);
+  const openTrip = useRideStore((state) => state.openTrip);
+  const connection = useRideStore((state) => state.connection);
+  const connectionError = useRideStore((state) => state.connectionError);
   const history = useRideStore((state) => state.history);
   const { colors } = useTheme();
 
-  const isLiveOpen = id === rideId && (startedAtMs == null || !Number.isFinite(startedAtMs));
+  const isLiveOpen = id === tripId || id === rideId;
+  const endedOther = history.some((trip) => trip.id === id && trip.status === "ended" && trip.id !== tripId);
   const past = !liveMode ? pastTrips.find((trip) => trip.id === id) : undefined;
   const historyRide = liveMode
     ? history.find((trip) => {
@@ -56,6 +62,11 @@ export function TripDetailScreen() {
   const [occupants, setOccupants] = useState<TripOccupant[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!liveMode || !id || endedOther || isLiveOpen) return;
+    void openTrip(id).catch(() => undefined);
+  }, [endedOther, id, isLiveOpen, liveMode, openTrip]);
 
   useEffect(() => {
     if (!liveMode || isLiveOpen || !id || !services.api) {
@@ -88,21 +99,24 @@ export function TripDetailScreen() {
     };
   }, [historyRide?.startedAt, id, isLiveOpen, liveMode, startedAtMs]);
 
-  // Active ride opened without startedAt → send people to the right tabs (no duplicate Live/Alerts UI)
-  if (liveMode && isLiveOpen) {
+  if (liveMode && id && !endedOther) {
+    if (isLiveOpen) return <RideScreen />;
+    if (connection === "error") {
+      return (
+        <Page title="Ride" back>
+          <ScreenState
+            kind="error"
+            title="Could not open this ride"
+            body={connectionError || "Check the connection and try again."}
+            actionLabel="Try again"
+            onAction={() => void openTrip(id).catch(() => undefined)}
+          />
+        </Page>
+      );
+    }
     return (
-      <Page title={rideId} subtitle="Active trip" back>
-        <ScreenState
-          kind="empty"
-          title="This trip is live"
-          body="Tracking is on Live. Cabin cameras are on Cabin. Events are on Alerts."
-          actionLabel="Open Live"
-          onAction={() => router.replace("/")}
-        />
-        <View style={styles.links}>
-          <LinkRow label="Cabin cameras" onPress={() => router.push("/cabin")} colors={colors} />
-          <LinkRow label="Alerts" onPress={() => router.push("/alerts")} colors={colors} />
-        </View>
+      <Page title="Ride" subtitle="Opening" back>
+        <ScreenState kind="loading" title="Opening this ride" />
       </Page>
     );
   }
@@ -232,32 +246,6 @@ export function TripDetailScreen() {
   );
 }
 
-function LinkRow({
-  label,
-  onPress,
-  colors,
-}: {
-  label: string;
-  onPress: () => void;
-  colors: { ink: string; line: string; bgRaised: string };
-}) {
-  return (
-    <Glass variant="card" radius={18} style={{ marginBottom: 10 }}>
-      <Pressable
-        onPress={() => {
-          void selectionFeedback();
-          onPress();
-        }}
-        style={{ paddingVertical: 16, paddingHorizontal: 16 }}
-      >
-        <AppText variant="strong" style={{ color: colors.ink }}>
-          {label}
-        </AppText>
-      </Pressable>
-    </Glass>
-  );
-}
-
 const styles = StyleSheet.create({
   map: {
     height: 300,
@@ -277,8 +265,5 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 8,
-  },
-  links: {
-    marginTop: 8,
   },
 });

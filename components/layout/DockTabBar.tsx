@@ -11,15 +11,16 @@ import { AppText } from "@/components/ui/AppText";
 import { Glass } from "@/components/ui/Glass";
 import { useTheme } from "@/providers/ThemeProvider";
 import { useRideStore } from "@/stores/useRideStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 
 const tabs: Record<string, { label: string; Icon: typeof Home }> = {
   index: { label: "Home", Icon: Home },
   code: { label: "Code", Icon: Camera },
   cabin: { label: "Monitor", Icon: Video },
   alerts: { label: "Alerts", Icon: Bell },
-  trips: { label: "History", Icon: Route },
-  guardians: { label: "Family", Icon: Users },
-  profile: { label: "Profile", Icon: User },
+  trips: { label: "Rides", Icon: Route },
+  guardians: { label: "People", Icon: Users },
+  profile: { label: "You", Icon: User },
 };
 
 function TabItem({
@@ -61,17 +62,17 @@ function TabItem({
     >
       <Animated.View style={[styles.itemInner, anim]}>
         {focused ? (
-          <View style={[styles.activeHalo, { backgroundColor: colors.bgSoft }]} />
+          <View style={[styles.activeHalo, { backgroundColor: colors.accentSoft }]} />
         ) : null}
         <Icon
-          color={focused ? colors.ink : colors.inkFaint}
+          color={focused ? colors.accent : colors.inkFaint}
           size={20}
           strokeWidth={focused ? 2.1 : 1.6}
         />
         <AppText
           variant="caption"
           style={{
-            color: focused ? colors.ink : colors.inkFaint,
+            color: focused ? colors.accent : colors.inkFaint,
             fontSize: 10,
             letterSpacing: 0.15,
           }}
@@ -85,6 +86,7 @@ function TabItem({
 }
 
 export function DockTabBar({ state, descriptors, emitter, navigateToTab, insets }: BottomTabBarProps) {
+  const role = useSessionStore((store) => store.session?.role);
   const openAlerts = useRideStore((store) =>
     store.alerts.filter((alert) => !alert.acknowledged).length,
   );
@@ -101,13 +103,15 @@ export function DockTabBar({ state, descriptors, emitter, navigateToTab, insets 
           {visible.map((route) => {
             const focused = route.key === currentKey;
             const item = tabs[route.name] ?? { label: route.name, Icon: Home };
+            const label =
+              route.name === "guardians" ? (role === "guardian" ? "People" : "Guardians") : item.label;
             const badge = route.name === "alerts" ? openAlerts : 0;
             return (
               <TabItem
                 key={route.key}
                 testID={`tab-${route.name}`}
                 focused={focused}
-                label={item.label}
+                label={label}
                 Icon={item.Icon}
                 badge={badge}
                 onPress={() => {

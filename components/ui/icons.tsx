@@ -1,6 +1,6 @@
 import { Circle, Line, Path, Polygon, Rect, Svg } from "react-native-svg";
 
-type IconProps = {
+export type IconProps = {
   size?: number;
   color?: string;
   strokeWidth?: number;
@@ -194,11 +194,85 @@ export function User(props: IconProps) {
   );
 }
 
+export function Share(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="M12 13V4" />
+      <Path d="M8.5 7.5 12 4l3.5 3.5" />
+      <Path d="M6 11.5V18a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6.5" />
+    </Svg>
+  );
+}
+
 export function CircleDot(props: IconProps) {
   return (
     <Svg {...frame(props)}>
       <Circle cx="12" cy="12" r="10" />
       <Circle cx="12" cy="12" r="3" />
+    </Svg>
+  );
+}
+
+export function Eye(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12Z" />
+      <Circle cx="12" cy="12" r="2.4" />
+    </Svg>
+  );
+}
+
+export function Check(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="m5 12.5 4.2 4.2L19 7.2" />
+    </Svg>
+  );
+}
+
+export function Lock(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Rect x="5" y="11" width="14" height="9" rx="2" />
+      <Path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </Svg>
+  );
+}
+
+export function LogOut(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="M10 7V5.5A1.5 1.5 0 0 1 11.5 4h7A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 10 18.5V17" />
+      <Path d="M4 12h10" />
+      <Path d="m11 8.5 3.5 3.5L11 15.5" />
+    </Svg>
+  );
+}
+
+export function FileText(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="M14 3.5H7.5A1.5 1.5 0 0 0 6 5v14a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 18 19V7.5L14 3.5Z" />
+      <Path d="M14 3.5V7.5H18" />
+      <Path d="M9 12.5h6" />
+      <Path d="M9 16h4" />
+    </Svg>
+  );
+}
+
+export function Play(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="M8 5.5v13l11-6.5-11-6.5Z" />
+    </Svg>
+  );
+}
+
+export function Spark(props: IconProps) {
+  return (
+    <Svg {...frame(props)}>
+      <Path d="M12 3.5 13.4 9 19 10.5 13.4 12 12 17.5 10.6 12 5 10.5 10.6 9 12 3.5Z" />
+      <Path d="M18 15.5 18.6 17.4 20.5 18 18.6 18.6 18 20.5 17.4 18.6 15.5 18 17.4 17.4 18 15.5Z" />
     </Svg>
   );
 }

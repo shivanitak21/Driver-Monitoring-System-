@@ -36,8 +36,8 @@ export function TripsScreen() {
 
   return (
     <Page
-      title="History"
-      subtitle={passenger ? "Past rides" : "Rides you follow"}
+      title="Rides"
+      subtitle={passenger ? "Trips you joined" : "Rides you follow"}
       refreshing={refreshing}
       onRefresh={
         liveMode

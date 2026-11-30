@@ -1,4 +1,4 @@
-import { StyleSheet, View } from "react-native";
+import { View } from "react-native";
 
 import { AppText } from "@/components/ui/AppText";
 import { useTheme } from "@/providers/ThemeProvider";
@@ -29,14 +29,16 @@ export function StatusChip({ label, tone = "muted" }: { label: string; tone?: To
     <View
       style={{
         alignSelf: "flex-start",
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
         borderRadius: 999,
-        paddingHorizontal: 12,
-        paddingVertical: 7,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
         backgroundColor: background,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: colors.line,
       }}
     >
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
       <AppText variant="caption" style={{ color, fontSize: 13 }}>
         {label}
       </AppText>

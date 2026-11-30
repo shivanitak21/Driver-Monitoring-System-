@@ -4,6 +4,7 @@ import { Settings } from "@/components/ui/icons";
 import { router } from "expo-router";
 
 import { Page } from "@/components/layout/Page";
+import { Monogram } from "@/components/people/Monogram";
 import { ApiStatusBanner } from "@/components/system/ApiStatusBanner";
 import { AppText } from "@/components/ui/AppText";
 import { Button, IconButton } from "@/components/ui/Button";
@@ -21,14 +22,10 @@ export function GuardiansScreen() {
   const role = useSessionStore((state) => state.session?.role);
   const guardians = useRideStore((state) => state.guardians);
   const passengers = useRideStore((state) => state.passengers);
-  const notices = useRideStore((state) => state.notices);
   const updateGuardian = useRideStore((state) => state.updateGuardian);
   const addGuardian = useRideStore((state) => state.addGuardian);
   const removeGuardian = useRideStore((state) => state.removeGuardian);
   const leavePassenger = useRideStore((state) => state.leavePassenger);
-  const shareTrip = useRideStore((state) => state.shareTrip);
-  const shareLink = useRideStore((state) => state.shareLink);
-  const tripId = useRideStore((state) => state.tripId);
   const liveMode = useRideStore((state) => state.liveMode);
   const refreshing = useRideStore((state) => state.refreshing);
   const refreshAll = useRideStore((state) => state.refreshAll);
@@ -40,7 +37,6 @@ export function GuardiansScreen() {
   const [relationship, setRelationship] = useState("");
   const [phone, setPhone] = useState("");
   const [formError, setFormError] = useState("");
-  const [invite, setInvite] = useState(false);
   const [busy, setBusy] = useState(false);
   const guardianRole = role === "guardian";
 
@@ -64,6 +60,7 @@ export function GuardiansScreen() {
         },
         flex: { flex: 1, gap: 3 },
         flags: { marginTop: 8, gap: 6 },
+        permits: { marginTop: 8, flexDirection: "row", flexWrap: "wrap", gap: 6 },
         invite: { marginTop: 12 },
         form: { marginTop: 12, gap: 10, padding: 14 },
         notices: { marginTop: 22, gap: 10 },
@@ -88,7 +85,7 @@ export function GuardiansScreen() {
 
   return (
     <Page
-      title={guardianRole ? "Family" : "Guardians"}
+      title={guardianRole ? "People" : "Guardians"}
       back={!guardianRole}
       subtitle={
         guardianRole
@@ -114,22 +111,36 @@ export function GuardiansScreen() {
         <ApiStatusBanner onRetry={() => void refreshAll()} />
       </View>
 
-      {!guardianRole && tripId ? (
-        <InsetGroup header="Share" footer={shareLink || "No share link yet"}>
-          <View style={styles.summary}>
+      {!guardianRole ? (
+        <>
+          <InsetGroup header="Add a guardian" footer="They’ll get alerts for your trips. Live video still needs the cab to accept.">
+            <Field value={phone} placeholder="Phone" onChangeText={setPhone} testID="guardian-phone" />
+            <Field value={name} placeholder="Name (optional)" onChangeText={setName} testID="guardian-name" />
+            <Field value={relationship} placeholder="Relationship (optional)" onChangeText={setRelationship} />
+          </InsetGroup>
+          <View style={styles.invite}>
             <Button
-              testID="refresh-share"
-              label={busy ? "Refreshing…" : "Refresh link"}
-              tone="ghost"
+              testID="add-guardian"
+              label={busy ? "Saving…" : "Add guardian"}
               onPress={() => {
+                if (!phone.trim()) {
+                  setFormError("Phone is required.");
+                  return;
+                }
                 setBusy(true);
-                void shareTrip()
+                setFormError("");
+                void addGuardian({ name, relationship, phone })
+                  .then(() => {
+                    setName("");
+                    setRelationship("");
+                    setPhone("");
+                  })
                   .catch((error: Error) => setFormError(error.message))
                   .finally(() => setBusy(false));
               }}
             />
           </View>
-        </InsetGroup>
+        </>
       ) : null}
 
       {connectionError ? (
@@ -149,14 +160,17 @@ export function GuardiansScreen() {
           <InsetGroup header="Linked by your number">
           {passengers.map((person) => (
             <View key={person.id} style={styles.profile}>
-              <View style={styles.avatar}>
-                <AppText variant="strong">{initials(person.name)}</AppText>
-              </View>
+              <Monogram name={person.name || "Passenger"} size={48} />
               <View style={styles.flex}>
                 <AppText variant="strong">{person.name}</AppText>
                 <AppText variant="caption">
                   {[person.relationship, person.phone].filter(Boolean).join(" · ") || "Passenger"}
                 </AppText>
+                <View style={styles.permits}>
+                  <Permit label="Notices" on={person.notify} />
+                  <Permit label="Watch" on={person.watch} />
+                  <Permit label="Talk" on={person.talk} />
+                </View>
               </View>
               <Button
                 label="Leave"
@@ -182,11 +196,7 @@ export function GuardiansScreen() {
           return (
             <View key={guardian.id}>
               <View style={styles.profile}>
-                <View style={styles.avatar}>
-                  <AppText variant="strong" style={{ color: colors.ink }}>
-                    {initials(guardian.name)}
-                  </AppText>
-                </View>
+                <Monogram name={guardian.name || "Guardian"} size={48} />
                 <View style={styles.flex}>
                   <AppText variant="strong">{guardian.name}</AppText>
                   <AppText variant="caption">
@@ -255,66 +265,6 @@ export function GuardiansScreen() {
         </AppText>
       ) : null}
 
-      {!guardianRole ? (
-        <View style={styles.invite}>
-          <Button label={invite ? "Close" : "Add guardian"} tone="ghost" onPress={() => setInvite((open) => !open)} />
-        </View>
-      ) : null}
-
-      {!guardianRole && invite ? (
-        <>
-          <InsetGroup header="New guardian" footer="They’ll get alerts for your trips. Live video still needs the cab to accept.">
-            <Field value={phone} placeholder="Phone" onChangeText={setPhone} testID="guardian-phone" />
-            <Field value={name} placeholder="Name (optional)" onChangeText={setName} testID="guardian-name" />
-            <Field value={relationship} placeholder="Relationship (optional)" onChangeText={setRelationship} />
-          </InsetGroup>
-          <Button
-            testID="add-guardian"
-            label={busy ? "Saving…" : "Save"}
-            onPress={() => {
-              if (!phone.trim()) {
-                setFormError("Phone is required.");
-                return;
-              }
-              setBusy(true);
-              setFormError("");
-              void addGuardian({ name, relationship, phone })
-                .then(() => {
-                  setName("");
-                  setRelationship("");
-                  setPhone("");
-                  setInvite(false);
-                })
-                .catch((error: Error) => setFormError(error.message))
-                .finally(() => setBusy(false));
-            }}
-          />
-        </>
-      ) : null}
-
-      {notices.length === 0 ? (
-        <ScreenState
-          kind="empty"
-          title="No notices yet"
-          body={
-            liveMode
-              ? "SOS and share actions write notices for this trip."
-              : "Notices stay on this phone."
-          }
-        />
-      ) : (
-        <InsetGroup header="Notices">
-          {notices.map((notice) => (
-            <View key={notice.id} style={styles.notice}>
-              <AppText variant="strong">{notice.title}</AppText>
-              <AppText variant="caption">{notice.body}</AppText>
-              <AppText variant="caption" style={{ color: colors.inkFaint }}>
-                {timeAgo(notice.at)} · {notice.guardianNames.join(", ") || "No recipients"}
-              </AppText>
-            </View>
-          ))}
-        </InsetGroup>
-      )}
     </Page>
   );
 }
@@ -335,21 +285,29 @@ function Flag({
       <Switch
         value={value}
         onValueChange={onChange}
-        trackColor={{ true: colors.primary, false: colors.bgSoft }}
-        thumbColor={value ? colors.onPrimary : colors.bgRaised}
+        trackColor={{ true: colors.accent, false: colors.bgSoft }}
+        thumbColor={value ? "#FFFFFF" : colors.bgRaised}
       />
     </View>
   );
 }
 
-function initials(name: string) {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "·";
-  return parts
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase();
+function Permit({ label, on }: { label: string; on: boolean }) {
+  const { colors } = useTheme();
+  return (
+    <View
+      style={{
+        borderRadius: 999,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        backgroundColor: on ? colors.limeSoft : colors.bgSoft,
+      }}
+    >
+      <AppText variant="caption" style={{ color: on ? colors.lime : colors.inkFaint, fontSize: 12 }}>
+        {label}
+      </AppText>
+    </View>
+  );
 }
 
 function Field({
