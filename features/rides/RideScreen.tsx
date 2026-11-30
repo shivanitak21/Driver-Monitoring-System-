@@ -67,12 +67,12 @@ export function RideScreen() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (rideStatus === "ended") return;
+    if (!guardian || rideStatus === "ended") return;
     const id = setInterval(() => {
       void refreshAnalysis().catch(() => undefined);
     }, 8000);
     return () => clearInterval(id);
-  }, [refreshAnalysis, rideStatus]);
+  }, [guardian, refreshAnalysis, rideStatus]);
 
   const ended = rideStatus === "ended";
   const mapHeight = Math.max(240, Math.round(height * 0.42));
@@ -252,7 +252,7 @@ export function RideScreen() {
           </View>
         ) : null}
 
-        <ScenePanel />
+        {guardian ? <ScenePanel /> : null}
 
         <Glass radius={22} style={{ marginTop: 16 }}>
           <SheetLink

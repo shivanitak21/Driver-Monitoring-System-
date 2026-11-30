@@ -18,6 +18,7 @@ import { mergeAnalysis, tripIdFromCurrent } from "@/services/api/normalize";
 import type { AlertStatusFilter, RideDto } from "@/services/api/types";
 import { describeServiceError, services } from "@/services/createServices";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { rowsForTrip, windowEnd } from "@/utils/tripScope";
 
 /** 401 already clears the session. Background calls must not surface that as a red screen. */
 function rethrowUnlessSignedOut(error: unknown): void {
@@ -375,6 +376,19 @@ async function readAlerts(
   return best;
 }
 
+function alertsForTrip(
+  rideId: string,
+  tripId: string | null,
+  startedAt: number | null,
+  endedAt: number | null,
+  history: HistoryRide[],
+) {
+  const end = windowEnd({ id: tripId ?? "", rideId, startedAt, endedAt }, history);
+  return rowsForTrip<SafetyAlert>(startedAt, end, (alert) => alert.at, (focus) =>
+    readAlerts(rideId, tripId, focus),
+  );
+}
+
 function mergeAlert(alerts: SafetyAlert[], alert: SafetyAlert): SafetyAlert[] {
   const without = alerts.filter((item) => item.id !== alert.id);
   return [alert, ...without].sort((a, b) => b.at - a.at);
@@ -579,7 +593,7 @@ export const useRideStore = create<RideState>()(
 
         if (state.liveMode && services.api && state.tripId) {
           const [alerts, notices, ride] = await Promise.all([
-            readAlerts(state.rideId, state.tripId, state.startedAt),
+            alertsForTrip(state.rideId, state.tripId, state.startedAt, state.endedAt, state.history),
             services.api.listNotices(state.rideId, state.startedAt),
             services.api.getRide(state.tripId),
           ]);
@@ -924,7 +938,7 @@ export const useRideStore = create<RideState>()(
           const channel = get().rideId;
           const startedAt = ride.startedAt;
           const [alerts, notices, analysis] = await Promise.all([
-            readAlerts(channel, ride.tripId || key, startedAt),
+            alertsForTrip(channel, ride.tripId || key, startedAt, ride.endedAt ?? null, get().history),
             services.api.listNotices(channel, startedAt).catch(() => [] as GuardianNotice[]),
             readAnalysis(channel, ride.tripId || key),
           ]);
@@ -1068,7 +1082,7 @@ export const useRideStore = create<RideState>()(
         set({ refreshing: true });
         try {
           const at = startedAt ?? get().startedAt;
-          const alerts = await readAlerts(get().rideId, get().tripId, at);
+          const alerts = await alertsForTrip(get().rideId, get().tripId, at, get().endedAt, get().history);
           set({
             alerts,
             refreshing: false,
@@ -1305,7 +1319,26 @@ export const useRideStore = create<RideState>()(
         if (!services.api || !get().tripId) return;
         if (useSessionStore.getState().session?.role === "passenger") return;
         try {
-          const recordings = await services.api.listRecordings(get().rideId, get().startedAt);
+          const at = get().startedAt;
+          const end = windowEnd(
+            { id: get().tripId ?? "", rideId: get().rideId, startedAt: at, endedAt: get().endedAt },
+            get().history,
+          );
+          const recordings = await rowsForTrip<GuardianRecording>(at, end, (item) => item.startedAt, async (focus) => {
+            const keys = rideKeys(get().rideId, get().tripId);
+            let best: GuardianRecording[] = [];
+            let lastError: unknown = null;
+            for (const key of keys) {
+              try {
+                const rows = await services.api!.listRecordings(key, focus);
+                if (rows.length > best.length) best = rows;
+              } catch (error) {
+                lastError = error;
+              }
+            }
+            if (best.length === 0 && lastError) throw lastError;
+            return best;
+          });
           const active = recordings.find((item) => item.status === "recording") ?? null;
           set({
             recordings,
@@ -1343,7 +1376,26 @@ export const useRideStore = create<RideState>()(
         if (!services.api || !get().tripId) return;
         if (useSessionStore.getState().session?.role === "passenger") return;
         try {
-          const snapshots = await services.api.listSnapshots(get().rideId, get().startedAt);
+          const at = get().startedAt;
+          const end = windowEnd(
+            { id: get().tripId ?? "", rideId: get().rideId, startedAt: at, endedAt: get().endedAt },
+            get().history,
+          );
+          const snapshots = await rowsForTrip<GuardianSnapshot>(at, end, (item) => item.at, async (focus) => {
+            const keys = rideKeys(get().rideId, get().tripId);
+            let best: GuardianSnapshot[] = [];
+            let lastError: unknown = null;
+            for (const key of keys) {
+              try {
+                const rows = await services.api!.listSnapshots(key, focus);
+                if (rows.length > best.length) best = rows;
+              } catch (error) {
+                lastError = error;
+              }
+            }
+            if (best.length === 0 && lastError) throw lastError;
+            return best;
+          });
           set({
             snapshots,
             lastSyncedAt: Date.now(),
@@ -1385,7 +1437,7 @@ export const useRideStore = create<RideState>()(
           get().applyRide(ride);
           const channel = get().rideId;
           const [alerts, notices, analysis] = await Promise.all([
-            readAlerts(channel, get().tripId, get().startedAt),
+            alertsForTrip(channel, get().tripId, get().startedAt, get().endedAt, get().history),
             services.api.listNotices(channel, get().startedAt).catch(() => get().notices),
             readAnalysis(channel, get().tripId),
           ]);

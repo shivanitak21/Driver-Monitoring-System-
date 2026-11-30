@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
+import { useLocalSearchParams } from "expo-router";
 import { WebView } from "react-native-webview";
 
 import { Page } from "@/components/layout/Page";
@@ -10,6 +11,8 @@ import { useTheme } from "@/providers/ThemeProvider";
 import { useRideStore } from "@/stores/useRideStore";
 import type { GuardianRecording } from "@/types/domain";
 import { selectionFeedback } from "@/utils/haptics";
+import { loadTripRecordings } from "@/utils/tripMedia";
+import { readTripScope } from "@/utils/tripScope";
 
 const STATUS: Record<GuardianRecording["status"], string> = {
   recording: "Recording",
@@ -27,23 +30,65 @@ function filePlayerSource(uri: string) {
 
 /** Saved cabin clips from POST /recordings. No stills and no live stream. */
 export function RecordingsScreen() {
+  const params = useLocalSearchParams<{
+    scope?: string;
+    rideId?: string;
+    tripId?: string;
+    startedAt?: string;
+    endedAt?: string;
+  }>();
+  const scope = readTripScope(params);
   const { colors } = useTheme();
-  const recordings = useRideStore((state) => state.recordings);
+  const storeRecordings = useRideStore((state) => state.recordings);
   const refreshRecordings = useRideStore((state) => state.refreshRecordings);
   const refreshing = useRideStore((state) => state.refreshing);
+  const [scopedRecordings, setScopedRecordings] = useState<GuardianRecording[]>([]);
+  const [scopedLoading, setScopedLoading] = useState(false);
   const [playing, setPlaying] = useState<string | null>(null);
+  const recordings = scope.scoped ? scopedRecordings : storeRecordings;
 
   useEffect(() => {
+    if (scope.scoped) return;
     void refreshRecordings().catch(() => undefined);
-  }, [refreshRecordings]);
+  }, [refreshRecordings, scope.scoped]);
+
+  useEffect(() => {
+    if (!scope.scoped) return;
+    let alive = true;
+    setScopedLoading(true);
+    void loadTripRecordings(scope.rideId, scope.tripId, scope.startedAt, scope.endedAt)
+      .then((rows) => {
+        if (alive) setScopedRecordings(rows);
+      })
+      .catch(() => {
+        if (alive) setScopedRecordings([]);
+      })
+      .finally(() => {
+        if (alive) setScopedLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [scope.endedAt, scope.rideId, scope.scoped, scope.startedAt, scope.tripId]);
+
+  const reloadScoped = () => {
+    setScopedLoading(true);
+    void loadTripRecordings(scope.rideId, scope.tripId, scope.startedAt, scope.endedAt)
+      .then(setScopedRecordings)
+      .catch(() => setScopedRecordings([]))
+      .finally(() => setScopedLoading(false));
+  };
 
   return (
     <Page
       title="Recordings"
       subtitle={recordings.length ? `${recordings.length} on this ride` : "Nothing saved yet"}
       back
-      refreshing={refreshing}
-      onRefresh={() => void refreshRecordings().catch(() => undefined)}
+      refreshing={scope.scoped ? scopedLoading : refreshing}
+      onRefresh={() => {
+        if (scope.scoped) reloadScoped();
+        else void refreshRecordings().catch(() => undefined);
+      }}
     >
       {recordings.length === 0 ? (
         <ScreenState kind="empty" title="No recordings" body="Record from the live stream. The clip is kept here when it is ready." />

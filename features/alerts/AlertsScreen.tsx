@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 
 import { AlertTimelineItem } from "@/components/alerts/AlertTimelineItem";
 import { Page } from "@/components/layout/Page";
@@ -16,10 +16,13 @@ import { hasAlertClip } from "@/utils/alerts";
 import type { AlertStatusFilter } from "@/services/api/types";
 import { useLiveApiRefresh } from "@/hooks/useLiveApiRefresh";
 import { useTheme } from "@/providers/ThemeProvider";
+import { services } from "@/services/createServices";
 import { useRideStore } from "@/stores/useRideStore";
 import { useSessionStore } from "@/stores/useSessionStore";
-import type { MediaChannel } from "@/types/domain";
+import type { MediaChannel, SafetyAlert } from "@/types/domain";
 import { selectionFeedback } from "@/utils/haptics";
+import { loadTripAlerts } from "@/utils/tripMedia";
+import { readTripScope } from "@/utils/tripScope";
 
 const statusFilters = [
   { id: "all", label: "All" },
@@ -34,7 +37,27 @@ const channelFilters = [
   { id: "cms", label: "Cabin" },
 ];
 
+function evidenceHref(alert: SafetyAlert, rideKey: string) {
+  const q = new URLSearchParams();
+  q.set("rideId", rideKey);
+  if (alert.clipId) q.set("clipId", alert.clipId);
+  q.set("title", alert.title);
+  q.set("detail", alert.detail);
+  q.set("at", String(alert.at));
+  q.set("severity", alert.severity);
+  if (alert.channel) q.set("channel", alert.channel);
+  return `/evidence/${encodeURIComponent(alert.id)}?${q.toString()}`;
+}
+
 export function AlertsScreen() {
+  const params = useLocalSearchParams<{
+    scope?: string;
+    rideId?: string;
+    tripId?: string;
+    startedAt?: string;
+    endedAt?: string;
+  }>();
+  const scope = readTripScope(params);
   useLiveApiRefresh("alerts");
   const alerts = useRideStore((state) => state.alerts);
   const passengerName = useRideStore((state) => state.passengerName);
@@ -53,17 +76,37 @@ export function AlertsScreen() {
   const [channel, setChannel] = useState<"all" | MediaChannel>("all");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [scopedAlerts, setScopedAlerts] = useState<SafetyAlert[]>([]);
+  const [scopedLoading, setScopedLoading] = useState(false);
 
-  const listed = alerts;
+  const listed = scope.scoped ? scopedAlerts : alerts;
   const openCount = useMemo(() => listed.filter((alert) => !alert.acknowledged).length, [listed]);
 
+  const reloadScoped = useCallback(() => {
+    if (!scope.scoped) return;
+    setScopedLoading(true);
+    setActionError(null);
+    void loadTripAlerts(scope.rideId, scope.tripId, scope.startedAt, scope.endedAt)
+      .then(setScopedAlerts)
+      .catch((error: Error) => {
+        setScopedAlerts([]);
+        setActionError(error.message || "Could not load this trip");
+      })
+      .finally(() => setScopedLoading(false));
+  }, [scope.endedAt, scope.rideId, scope.scoped, scope.startedAt, scope.tripId]);
+
   useEffect(() => {
-    if (!liveMode) return;
+    if (!scope.scoped) return;
+    reloadScoped();
+  }, [reloadScoped, scope.scoped]);
+
+  useEffect(() => {
+    if (!liveMode || scope.scoped) return;
     const id = setInterval(() => {
       void refreshAlerts("all").catch(() => undefined);
     }, 20_000);
     return () => clearInterval(id);
-  }, [liveMode, refreshAlerts]);
+  }, [liveMode, refreshAlerts, scope.scoped]);
 
   const visible = useMemo(() => {
     const filtered = listed.filter((alert) => {
@@ -77,9 +120,55 @@ export function AlertsScreen() {
   }, [channel, filter, listed]);
 
   const onRefresh = useCallback(() => {
+    if (scope.scoped) {
+      reloadScoped();
+      return;
+    }
     if (!liveMode) return;
     void refreshAlerts("all").catch(() => undefined);
-  }, [liveMode, refreshAlerts]);
+  }, [liveMode, refreshAlerts, reloadScoped, scope.scoped]);
+
+  const acknowledgeOne = (alertId: string) => {
+    setActionError(null);
+    if (!scope.scoped) {
+      void acknowledge(alertId).catch((error: Error) => setActionError(error.message));
+      return;
+    }
+    if (!services.api) return;
+    void services.api
+      .acknowledgeAlert(alertId)
+      .then((alert) => {
+        setScopedAlerts((rows) => rows.map((row) => (row.id === alert.id ? alert : row)));
+      })
+      .catch((error: Error) => setActionError(error.message));
+  };
+
+  const acknowledgeListed = () => {
+    void selectionFeedback();
+    setBusy(true);
+    setActionError(null);
+    if (!scope.scoped) {
+      void acknowledgeAll()
+        .catch((error: Error) => setActionError(error.message))
+        .finally(() => setBusy(false));
+      return;
+    }
+    if (!services.api) {
+      setBusy(false);
+      return;
+    }
+    const open = scopedAlerts.filter((alert) => !alert.acknowledged);
+    void (async () => {
+      let next = scopedAlerts;
+      for (const alert of open) {
+        const updated = await services.api!.acknowledgeAlert(alert.id);
+        next = next.map((row) => (row.id === updated.id ? updated : row));
+      }
+      setScopedAlerts(next);
+    })()
+      .catch((error: Error) => setActionError(error.message))
+      .finally(() => setBusy(false));
+  };
 
   const onFilterChange = (id: string) => {
     setFilter(id as AlertStatusFilter | "open");
@@ -93,19 +182,13 @@ export function AlertsScreen() {
     <Page
       title="Alerts"
       subtitle={listed.length > 0 ? "This ride" : "Nothing waiting"}
-      refreshing={refreshing}
-      onRefresh={liveMode ? onRefresh : undefined}
+      back={scope.scoped}
+      refreshing={scope.scoped ? scopedLoading : refreshing}
+      onRefresh={liveMode || scope.scoped ? onRefresh : undefined}
       action={
         canAck ? (
         <Pressable
-          onPress={() => {
-            void selectionFeedback();
-            setBusy(true);
-            setActionError(null);
-            void acknowledgeAll()
-              .catch((error: Error) => setActionError(error.message))
-              .finally(() => setBusy(false));
-          }}
+          onPress={acknowledgeListed}
           accessibilityRole="button"
           hitSlop={8}
           disabled={busy || openCount === 0}
@@ -131,7 +214,7 @@ export function AlertsScreen() {
       ) : null}
 
       <View style={styles.banner}>
-        <ApiStatusBanner onRetry={() => void refreshAll()} />
+        <ApiStatusBanner onRetry={() => (scope.scoped ? reloadScoped() : void refreshAll())} />
       </View>
 
       {(actionError || connectionError) && liveMode ? (
@@ -140,11 +223,11 @@ export function AlertsScreen() {
         </AppText>
       ) : null}
 
-      {passengerName || openCount > 0 ? (
+      {scope.scoped || passengerName || openCount > 0 ? (
         <View style={styles.who}>
-          {passengerName ? <Monogram name={passengerName} size={36} /> : null}
+          {!scope.scoped && passengerName ? <Monogram name={passengerName} size={36} /> : null}
           <AppText variant="body" style={{ color: colors.ink, flex: 1 }}>
-            {passengerName ? `${passengerName} · this ride` : "This ride"}
+            {!scope.scoped && passengerName ? `${passengerName} · this ride` : "This ride"}
           </AppText>
           {openCount > 0 ? (
             <AppText variant="strong" style={{ color: colors.danger }}>
@@ -193,15 +276,17 @@ export function AlertsScreen() {
               alert={alert}
               timeLabel={timeAgo(alert.at)}
               showLine={index < visible.length - 1}
-              onAcknowledge={
-                canAck
-                  ? () => {
-                      setActionError(null);
-                      void acknowledge(alert.id).catch((error: Error) => setActionError(error.message));
-                    }
+              onAcknowledge={canAck ? () => acknowledgeOne(alert.id) : undefined}
+              onEvidence={
+                hasAlertClip(alert)
+                  ? () =>
+                      router.push(
+                        scope.scoped && scope.rideId
+                          ? evidenceHref(alert, scope.rideId)
+                          : `/evidence/${alert.id}`,
+                      )
                   : undefined
               }
-              onEvidence={hasAlertClip(alert) ? () => router.push(`/evidence/${alert.id}`) : undefined}
             />
           ))}
         </View>

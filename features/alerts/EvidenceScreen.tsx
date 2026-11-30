@@ -36,8 +36,22 @@ function clipDurationLabel(startAt: number, endAt: number) {
   return `~${sec}s`;
 }
 
+function firstParam(value: string | string[] | undefined) {
+  return Array.isArray(value) ? value[0] : value;
+}
+
 export function EvidenceScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{
+    id: string;
+    rideId?: string;
+    clipId?: string;
+    title?: string;
+    detail?: string;
+    at?: string;
+    severity?: string;
+    channel?: string;
+  }>();
+  const { id } = params;
   const alert = useRideStore((state) => state.alerts.find((item) => item.id === id));
   const liveMode = useRideStore((state) => state.liveMode);
   const rideId = useRideStore((state) => state.rideId);
@@ -49,8 +63,20 @@ export function EvidenceScreen() {
   const [localVideo, setLocalVideo] = useState<string | null>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
 
-  // Only place the app reads clip id — from the alert payload.
-  const clipId = alert?.clipId || null;
+  const paramRide = firstParam(params.rideId) ?? "";
+  const paramClip = firstParam(params.clipId) ?? "";
+  const clipRide = paramRide || rideId;
+  // Clip id comes from the alert payload, or from the trip that opened this screen.
+  const clipId = alert?.clipId || paramClip || null;
+  const shown = alert ?? (paramClip
+    ? {
+        title: firstParam(params.title) || "Alert",
+        detail: firstParam(params.detail) || "",
+        severity: firstParam(params.severity) || "",
+        channel: firstParam(params.channel),
+        at: Number(firstParam(params.at)) || Date.now(),
+      }
+    : null);
 
   useEffect(() => {
     if (role === "passenger") router.replace("/");
@@ -58,7 +84,7 @@ export function EvidenceScreen() {
 
   useEffect(() => {
     if (role === "passenger") return;
-    if (!liveMode || !alert || !clipId || !services.api) {
+    if (!liveMode || !clipId || !clipRide || !services.api) {
       setClip(null);
       setError(null);
       setLoading(false);
@@ -68,7 +94,7 @@ export function EvidenceScreen() {
     setLoading(true);
     setError(null);
     void services.api
-      .getClip(rideId, clipId)
+      .getClip(clipRide, clipId)
       .then((next) => {
         if (!alive) return;
         setClip(next);
@@ -90,7 +116,7 @@ export function EvidenceScreen() {
     return () => {
       alive = false;
     };
-  }, [alert, clipId, liveMode, rideId, role]);
+  }, [clipId, clipRide, liveMode, role]);
 
   useEffect(() => {
     const url = clip?.videoUrl;
@@ -143,7 +169,7 @@ export function EvidenceScreen() {
 
   if (role === "passenger") return null;
 
-  if (!alert) {
+  if (!shown) {
     return (
       <Page title="Missing evidence" back>
         <ScreenState kind="error" title="This evidence is not stored" body="Open an alert from the Alerts list." />
@@ -154,14 +180,14 @@ export function EvidenceScreen() {
   const duration = clip ? clipDurationLabel(clip.startAt, clip.endAt) : null;
 
   return (
-    <Page title={alert.title} subtitle={`${channelLabel(alert.channel)} · ${clock(alert.at)}`} back>
+    <Page title={shown.title} subtitle={`${channelLabel(shown.channel)} · ${clock(shown.at)}`} back>
       <Glass variant="card" radius={24} style={{ marginBottom: 14 }}>
         <View style={styles.card}>
           <AppText variant="body" style={{ color: colors.ink }}>
-            {alert.detail}
+            {shown.detail}
           </AppText>
           <AppText variant="caption">
-            {alert.severity}
+            {shown.severity}
             {clipId ? ` · clip ${clipId}` : " · no clip"}
           </AppText>
         </View>

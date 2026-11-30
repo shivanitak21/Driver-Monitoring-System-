@@ -254,13 +254,9 @@ export function createGuardianApi(): GuardianApi {
     },
 
     async listAlerts(rideId, status = "all", channel, startedAt) {
-      try {
-        const listed = await readAlertList(rideId, status, channel, startedAt);
-        if (listed.length > 0 || startedAt == null) return listed;
-      } catch (error) {
-        if (startedAt == null) throw error;
-      }
-      return readAlertList(rideId, status, channel, null);
+      // An empty startedAt filter means this trip has no alerts.
+      // Falling back to the unfiltered ride list mixed other trips in.
+      return readAlertList(rideId, status, channel, startedAt);
     },
 
     async acknowledgeAlert(alertId) {

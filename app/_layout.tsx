@@ -141,6 +141,7 @@ function AppFrame({
               <Stack.Screen name="cabin" options={{ animation: "fade", contentStyle: { backgroundColor: "#000" } }} />
               <Stack.Screen name="snaps" />
               <Stack.Screen name="recordings" />
+              <Stack.Screen name="ride-alerts" />
               <Stack.Screen name="vehicle/[id]" />
               <Stack.Screen name="settings" />
               <Stack.Screen name="evidence/[id]" />

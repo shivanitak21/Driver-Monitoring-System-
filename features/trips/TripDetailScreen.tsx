@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 
 import { Page } from "@/components/layout/Page";
@@ -12,12 +13,16 @@ import { StatusPill } from "@/components/ui/ScoreRing";
 import { clock, rideDate } from "@/constants/format";
 import { pastTrips } from "@/data/fleet";
 import { RideScreen } from "@/features/rides/RideScreen";
+import { authedImageSource } from "@/services/api/media";
 import { useTheme } from "@/providers/ThemeProvider";
 import { services } from "@/services/createServices";
 import { useRideStore } from "@/stores/useRideStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import type { RideDto } from "@/services/api/types";
-import type { Coordinate, TripOccupant } from "@/types/domain";
+import type { Coordinate, GuardianRecording, GuardianSnapshot, TripOccupant } from "@/types/domain";
 import { selectionFeedback } from "@/utils/haptics";
+import { loadTripRecordings, loadTripSnapshots } from "@/utils/tripMedia";
+import { tripMediaQuery, windowEnd } from "@/utils/tripScope";
 
 function usableRoute(points: Coordinate[] | null | undefined): Coordinate[] {
   if (!points?.length) return [];
@@ -32,8 +37,8 @@ function usableRoute(points: Coordinate[] | null | undefined): Coordinate[] {
 }
 
 /**
- * History trip map + summary only.
- * Live tracking → Live tab. Events → Alerts. Cameras → Cabin.
+ * History trip map, plus that trip's snaps and recordings.
+ * Alerts open on the Alerts page. The open journey stays on RideScreen.
  */
 export function TripDetailScreen() {
   const { id, startedAt: startedAtParam } = useLocalSearchParams<{ id: string; startedAt?: string }>();
@@ -41,13 +46,18 @@ export function TripDetailScreen() {
   const liveMode = useRideStore((state) => state.liveMode);
   const rideId = useRideStore((state) => state.rideId);
   const tripId = useRideStore((state) => state.tripId);
+  const storeStartedAt = useRideStore((state) => state.startedAt);
   const openTrip = useRideStore((state) => state.openTrip);
   const connection = useRideStore((state) => state.connection);
   const connectionError = useRideStore((state) => state.connectionError);
   const history = useRideStore((state) => state.history);
+  const guardian = useSessionStore((state) => state.session?.role) === "guardian";
   const { colors } = useTheme();
 
-  const isLiveOpen = id === tripId || id === rideId;
+  const focusedStart = startedAtMs != null && Number.isFinite(startedAtMs) ? startedAtMs : null;
+  const sameJourney =
+    focusedStart == null || storeStartedAt == null || Math.abs(focusedStart - storeStartedAt) < 1500;
+  const isLiveOpen = (id === tripId || id === rideId) && sameJourney;
   const endedOther = history.some((trip) => trip.id === id && trip.status === "ended" && trip.id !== tripId);
   const past = !liveMode ? pastTrips.find((trip) => trip.id === id) : undefined;
   const historyRide = liveMode
@@ -62,6 +72,10 @@ export function TripDetailScreen() {
   const [occupants, setOccupants] = useState<TripOccupant[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [tripSnaps, setTripSnaps] = useState<GuardianSnapshot[]>([]);
+  const [tripRecordings, setTripRecordings] = useState<GuardianRecording[]>([]);
+  const [mediaLoading, setMediaLoading] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!liveMode || !id || endedOther || isLiveOpen) return;
@@ -98,6 +112,40 @@ export function TripDetailScreen() {
       alive = false;
     };
   }, [historyRide?.startedAt, id, isLiveOpen, liveMode, startedAtMs]);
+
+  useEffect(() => {
+    if (!historyRide || !services.api) return;
+    if (isLiveOpen && !endedOther) return;
+    let alive = true;
+    setMediaLoading(true);
+    setMediaError(null);
+    setTripSnaps([]);
+    setTripRecordings([]);
+    const rideKey = historyRide.rideId || historyRide.id;
+    const end = windowEnd(historyRide, history);
+    const snapsPromise = guardian
+      ? loadTripSnapshots(rideKey, historyRide.id, historyRide.startedAt, end)
+      : Promise.resolve([] as GuardianSnapshot[]);
+    const recordingsPromise = guardian
+      ? loadTripRecordings(rideKey, historyRide.id, historyRide.startedAt, end)
+      : Promise.resolve([] as GuardianRecording[]);
+    void Promise.all([snapsPromise, recordingsPromise])
+      .then(([snaps, recordings]) => {
+        if (!alive) return;
+        setTripSnaps(snaps);
+        setTripRecordings(recordings);
+      })
+      .catch((error: Error) => {
+        if (!alive) return;
+        setMediaError(error.message || "Could not load this trip's history");
+      })
+      .finally(() => {
+        if (alive) setMediaLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [endedOther, guardian, history, historyRide, isLiveOpen]);
 
   if (liveMode && id && !endedOther) {
     if (isLiveOpen) return <RideScreen />;
@@ -229,20 +277,123 @@ export function TripDetailScreen() {
               On this trip · {occupants.map((person) => person.name).filter(Boolean).join(", ")}
             </AppText>
           ) : null}
+          {mediaError ? (
+            <AppText variant="caption" style={{ color: colors.danger }}>
+              {mediaError}
+            </AppText>
+          ) : null}
           <Pressable
             onPress={() => {
               void selectionFeedback();
-              router.push("/alerts");
+              router.push(`/ride-alerts?${tripMediaQuery(historyRide, history)}`);
             }}
             hitSlop={8}
           >
             <AppText variant="strong" style={{ color: colors.ink, fontSize: 15 }}>
-              View events on Alerts
+              Alerts
+            </AppText>
+            <AppText variant="caption">
+              {historyRide.alertCount} on this trip
             </AppText>
           </Pressable>
         </View>
       </Glass>
+
+      {guardian ? (
+        <TripMedia
+          snaps={tripSnaps}
+          recordings={tripRecordings}
+          loading={mediaLoading}
+          onSnaps={() => {
+            void selectionFeedback();
+            router.push(`/snaps?${tripMediaQuery(historyRide, history)}`);
+          }}
+          onRecordings={() => {
+            void selectionFeedback();
+            router.push(`/recordings?${tripMediaQuery(historyRide, history)}`);
+          }}
+        />
+      ) : null}
     </Page>
+  );
+}
+
+function TripMedia({
+  snaps,
+  recordings,
+  loading,
+  onSnaps,
+  onRecordings,
+}: {
+  snaps: GuardianSnapshot[];
+  recordings: GuardianRecording[];
+  loading: boolean;
+  onSnaps: () => void;
+  onRecordings: () => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <>
+      <View style={styles.section}>
+        <View style={styles.sectionHead}>
+          <AppText variant="label" style={{ color: colors.inkFaint }}>
+            Snaps
+          </AppText>
+          <Pressable onPress={onSnaps} hitSlop={8}>
+            <AppText variant="strong" style={{ color: colors.accent, fontSize: 14 }}>
+              {snaps.length ? "Open" : "Library"}
+            </AppText>
+          </Pressable>
+        </View>
+        {loading ? <AppText variant="caption">Loading snaps</AppText> : null}
+        {!loading && snaps.length === 0 ? (
+          <AppText variant="caption">No snaps on this trip.</AppText>
+        ) : (
+          <View style={styles.snapRow}>
+            {snaps.slice(0, 8).map((snap) => (
+              <Pressable key={snap.id} onPress={onSnaps} style={styles.snap}>
+                <Image
+                  source={authedImageSource(snap.imageUrl) ?? { uri: snap.imageUrl }}
+                  style={styles.snapImage}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                />
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+
+      <View style={styles.section}>
+        <View style={styles.sectionHead}>
+          <AppText variant="label" style={{ color: colors.inkFaint }}>
+            Recordings
+          </AppText>
+          <Pressable onPress={onRecordings} hitSlop={8}>
+            <AppText variant="strong" style={{ color: colors.accent, fontSize: 14 }}>
+              {recordings.length ? "Open" : "Library"}
+            </AppText>
+          </Pressable>
+        </View>
+        {loading ? <AppText variant="caption">Loading recordings</AppText> : null}
+        {!loading && recordings.length === 0 ? (
+          <AppText variant="caption">No recordings on this trip.</AppText>
+        ) : (
+          recordings.map((rec) => (
+            <Pressable key={rec.id} onPress={onRecordings} style={styles.recRow}>
+              <View style={[styles.recMark, { backgroundColor: colors.accent }]} />
+              <View style={styles.flex}>
+                <AppText variant="strong">{rec.status === "ready" ? "Ready" : rec.status}</AppText>
+                <AppText variant="caption">
+                  {clock(rec.startedAt)}
+                  {rec.audio ? " · with audio" : ""}
+                </AppText>
+              </View>
+            </Pressable>
+          ))
+        )}
+      </View>
+    </>
   );
 }
 
@@ -266,4 +417,12 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 8,
   },
+  section: { marginTop: 18, gap: 10 },
+  sectionHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  snapRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  snap: { width: 96, height: 72, borderRadius: 16, overflow: "hidden" },
+  snapImage: { width: 96, height: 72 },
+  recRow: { minHeight: 56, flexDirection: "row", alignItems: "center", gap: 12 },
+  recMark: { width: 8, height: 8, borderRadius: 4 },
+  flex: { flex: 1, gap: 2 },
 });
